@@ -95,7 +95,11 @@ jobs:
         env:
           BOLTGET_EXT_PEM: ${{ secrets.BOLTGET_EXT_PEM }}
         run: |
-          if [ -z "$BOLTGET_EXT_PEM" ]; then echo "::error::secret BOLTGET_EXT_PEM is not set"; exit 1; fi
+          if [ -z "$BOLTGET_EXT_PEM" ]; then
+            echo "::warning::secret BOLTGET_EXT_PEM not set - releasing without CRX/update.xml"
+            echo "HAVE_KEY=0" >> "$GITHUB_ENV"; exit 0
+          fi
+          echo "HAVE_KEY=1" >> "$GITHUB_ENV"
           mkdir -p signing
           printf '%s\n' "$BOLTGET_EXT_PEM" > signing/boltget-ext.pem
 
@@ -112,6 +116,7 @@ jobs:
           ls -la rel/
 
       - name: Pack CRX3 + build hosted update files
+        if: env.HAVE_KEY == '1'
         run: |
           VER="${GITHUB_REF_NAME#boltget-v}"
           VER="${VER#v}"
@@ -143,6 +148,7 @@ jobs:
           ls -la hosted/
 
       - name: Publish hosted update files (gh-pages)
+        if: env.HAVE_KEY == '1'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
