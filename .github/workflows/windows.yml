@@ -1,9 +1,9 @@
-name: Build GrabStorm
+name: Build BoltGet
 
 on:
   push:
     branches: [ main, 'fix/**' ]
-    tags: [ 'v*', 'grabstorm-v*' ]
+    tags: [ 'v*', 'boltget-v*' ]
   workflow_dispatch:
 
 permissions:
@@ -25,6 +25,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item LICENSE dist\LICENSE.txt
           Copy-Item README.md dist\README.md
+          New-Item -ItemType Directory -Force -Path dist\extension | Out-Null
+          Copy-Item extension\* dist\extension\ -Recurse -Exclude manifest.firefox.json
 
       - name: Compile resources
         shell: pwsh
@@ -32,14 +34,14 @@ jobs:
           windres src\res.rc -O coff -o src\res_res.o
           if ($LASTEXITCODE -ne 0) { throw "windres failed" }
 
-      - name: Compile GrabStorm.exe
+      - name: Compile BoltGet.exe
         shell: pwsh
         run: |
-          gcc src\main.c src\engine.c src\util.c src\bridge.c src\res_res.o -o dist\GrabStorm.exe `
+          gcc src\main.c src\engine.c src\util.c src\bridge.c src\hls.c src\tool.c src\browser.c src\res_res.o -o dist\BoltGet.exe `
             -mwindows -O1 `
-            -lwinhttp -lws2_32 -ladvapi32 -lcomctl32 -lshell32 -lole32 -lgdi32 -luser32 -s
+            -lwinhttp -lws2_32 -ladvapi32 -lcomctl32 -lshell32 -lole32 -lgdi32 -luser32 -lbcrypt -lshlwapi -luxtheme -s
           if ($LASTEXITCODE -ne 0) { throw "gcc failed" }
-          Get-Item dist\GrabStorm.exe | Select-Object Name,Length
+          Get-Item dist\BoltGet.exe | Select-Object Name,Length
 
       # ext zips are packaged FIRST: installer.iss does not bundle them, but the
       # release job needs the folder layout — keep here for symmetry with dist
@@ -50,8 +52,8 @@ jobs:
           Copy-Item extension\* extchrome\ -Recurse -Exclude manifest.firefox.json
           Copy-Item extension\* extfirefox\ -Recurse -Exclude manifest.json
           Rename-Item extfirefox\manifest.firefox.json manifest.json
-          Compress-Archive -Path extchrome\* -DestinationPath Output\GrabStorm_Extension_Chrome.zip -Force
-          Compress-Archive -Path extfirefox\* -DestinationPath Output\GrabStorm_Extension_Firefox.zip -Force
+          Compress-Archive -Path extchrome\* -DestinationPath Output\BoltGet_Extension_Chrome.zip -Force
+          Compress-Archive -Path extfirefox\* -DestinationPath Output\BoltGet_Extension_Firefox.zip -Force
 
       - name: Build installer
         shell: pwsh
@@ -63,27 +65,28 @@ jobs:
       - name: Build portable zip
         shell: pwsh
         run: |
-          Compress-Archive -Path dist\* -DestinationPath Output\GrabStorm_Portable.zip -Force
+          Compress-Archive -Path dist\* -DestinationPath Output\BoltGet_Portable.zip -Force
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: grabstorm-build
+          name: boltget-build
           if-no-files-found: error
           path: |
-            dist/GrabStorm.exe
+            dist/BoltGet.exe
             dist/LICENSE.txt
             dist/README.md
+            dist/extension/**
             Output/*.exe
             Output/*.zip
 
   release:
-    if: startsWith(github.ref, 'refs/tags/grabstorm-v') || startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/boltget-v') || startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
     env:
-      EXT_ID: ooclbgcgolihefahehfjjcmlfdlhncno
-      PAGES_BASE: https://abaduchanna.github.io/3SVerse_GrabStorm
+      EXT_ID: nihagllklnehadfphpoejpifbnfhdaea
+      PAGES_BASE: https://abaduchanna.github.io/3SVerse_BoltGet
     steps:
       - name: Checkout (signing key + CRX3 packer)
         uses: actions/checkout@v4
@@ -91,44 +94,44 @@ jobs:
       - name: Download artifact
         uses: actions/download-artifact@v4
         with:
-          name: grabstorm-build
+          name: boltget-build
           path: artifact
 
       - name: Flatten artifact tree
         run: |
           mkdir -p rel
-          find artifact -type f \( -name "*_Setup.exe" -o -name "*Portable.zip" -o -name "GrabStorm_Extension_*.zip" \) -exec mv {} rel/ \;
+          find artifact -type f \( -name "*_Setup.exe" -o -name "*Portable.zip" -o -name "BoltGet_Extension_*.zip" \) -exec mv {} rel/ \;
           ls -la rel/
 
       - name: Pack CRX3 + build hosted update files
         run: |
-          VER="${GITHUB_REF_NAME#grabstorm-v}"
+          VER="${GITHUB_REF_NAME#boltget-v}"
           VER="${VER#v}"
           rm -rf stage hosted && mkdir -p stage hosted
-          (cd stage && unzip -q ../rel/GrabStorm_Extension_Chrome.zip)
-          python3 scripts/pack_crx3.py stage signing/grabstorm-ext.pem hosted/GrabStorm.crx
-          cp rel/GrabStorm_Extension_Firefox.zip hosted/GrabStorm.xpi
+          (cd stage && unzip -q ../rel/BoltGet_Extension_Chrome.zip)
+          python3 scripts/pack_crx3.py stage signing/grabstorm-ext.pem hosted/BoltGet.crx
+          cp rel/BoltGet_Extension_Firefox.zip hosted/BoltGet.xpi
           cat > hosted/update.xml <<XML
           <?xml version="1.0" encoding="UTF-8"?>
           <gupdate xmlns="http://www.google.com/update2/response" protocol="2.0">
             <app appid="${EXT_ID}">
-              <updatecheck codebase="${PAGES_BASE}/GrabStorm.crx" version="${VER}" />
+              <updatecheck codebase="${PAGES_BASE}/BoltGet.crx" version="${VER}" />
             </app>
           </gupdate>
           XML
           cat > hosted/index.html <<HTML
           <!doctype html>
           <meta charset="utf-8">
-          <title>GrabStorm extension hosting</title>
-          <p>Self-hosted update files for the GrabStorm Integration browser extension (policy-installed by GrabStorm Setup).</p>
+          <title>BoltGet extension hosting</title>
+          <p>Self-hosted update files for the BoltGet Downloader browser extension (policy-installed by BoltGet Setup).</p>
           <ul>
             <li><a href="update.xml">update.xml</a></li>
-            <li><a href="GrabStorm.crx">GrabStorm.crx</a></li>
-            <li><a href="GrabStorm.xpi">GrabStorm.xpi</a></li>
+            <li><a href="BoltGet.crx">BoltGet.crx</a></li>
+            <li><a href="BoltGet.xpi">BoltGet.xpi</a></li>
           </ul>
           HTML
-          cp hosted/GrabStorm.crx hosted/GrabStorm.xpi hosted/update.xml rel/
-          python3 scripts/verify_crx3.py hosted/GrabStorm.crx signing/grabstorm-ext.pem
+          cp hosted/BoltGet.crx hosted/BoltGet.xpi hosted/update.xml rel/
+          python3 scripts/verify_crx3.py hosted/BoltGet.crx signing/grabstorm-ext.pem
           ls -la hosted/
 
       - name: Publish hosted update files (gh-pages)
@@ -151,19 +154,19 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          VER="${TAG#grabstorm-v}"
+          VER="${TAG#boltget-v}"
           VER="${VER#v}"
-          NOTES="GrabStorm — a free, open multi-segment download accelerator for Windows. Dynamic file segmentation (up to 32 connections), pause/resume with state files, download queue, clipboard monitoring and browser integration. MIT licensed, 100% local, no cloud, no tracking.
+          NOTES="BoltGet — a free, open multi-segment download accelerator for Windows. Dynamic file segmentation (up to 32 connections), pause/resume with state files, download queue, clipboard monitoring and browser integration. MIT licensed, 100% local, no cloud, no tracking.
 
-          **Browser integration:** Setup auto-installs the GrabStorm Integration extension into every installed Chromium browser (Chrome, Edge, Brave, Opera, Vivaldi, Yandex) and Firefox via per-user policies — no store needed, no admin prompt. Restart your browsers once after installing. Uninstalling GrabStorm removes the integration cleanly.
+          **Browser integration:** Setup auto-installs the BoltGet Downloader extension into every installed Chromium browser (Chrome, Edge, Brave, Opera, Vivaldi, Yandex) and Firefox via per-user policies — no store needed, no admin prompt. Restart your browsers once after installing. Uninstalling BoltGet removes the integration cleanly.
 
-          - GrabStorm_v${VER}_Setup.exe — installer (no admin needed)
-          - GrabStorm_Portable.zip — unzip anywhere and run GrabStorm.exe
-          - GrabStorm.crx + update.xml — self-hosted policy-install source (served at ${PAGES_BASE})
-          - GrabStorm.xpi / GrabStorm_Extension_Firefox.zip — Firefox add-on (release-channel Firefox requires signed add-ons; load temporarily via about:debugging, or use ESR/Dev where policy install works)
-          - GrabStorm_Extension_Chrome.zip — manual option: chrome://extensions > Developer mode > Load unpacked"
+          - BoltGet_v${VER}_Setup.exe — installer (no admin needed)
+          - BoltGet_Portable.zip — unzip anywhere and run BoltGet.exe
+          - BoltGet.crx + update.xml — self-hosted policy-install source (served at ${PAGES_BASE})
+          - BoltGet.xpi / BoltGet_Extension_Firefox.zip — Firefox add-on (release-channel Firefox requires signed add-ons; load temporarily via about:debugging, or use ESR/Dev where policy install works)
+          - BoltGet_Extension_Chrome.zip — manual option: chrome://extensions > Developer mode > Load unpacked"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" rel/* --clobber
           else
-            gh release create "$TAG" rel/* --title "GrabStorm ${VER}" --notes "$NOTES"
+            gh release create "$TAG" rel/* --title "BoltGet ${VER}" --notes "$NOTES"
           fi

@@ -4,3 +4,4 @@ signing/
 *.o
 extchrome/
 extfirefox/
+build/

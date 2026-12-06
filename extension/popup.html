@@ -1,0 +1,28 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>BoltGet</title>
+<style>
+  body{margin:0;width:360px;background:#0b0d12;color:#e5e7eb;font:13px/1.4 system-ui,Segoe UI,sans-serif}
+  header{display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid #222733}
+  header b{font-size:14px;letter-spacing:.5px} header b i{font-style:normal;color:#67e8f9}
+  #dot{width:8px;height:8px;border-radius:50%;background:#64748b;margin-left:auto}
+  #dot.on{background:#86efac}
+  .row{display:flex;gap:8px;align-items:center;padding:8px 14px;border-bottom:1px solid #161a22}
+  .k{font-weight:700;color:#67e8f9;width:44px;font-size:11px}
+  .u{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#cbd5e1}
+  .s{color:#94a3b8;font-size:11px}
+  button{border:0;border-radius:8px;padding:6px 10px;cursor:pointer;font-weight:600;color:#fff;
+    background:linear-gradient(90deg,#06b6d4,#d946ef)}
+  button.g{background:#1f2430;color:#e5e7eb}
+  #empty{padding:14px;color:#94a3b8}
+  footer{display:flex;gap:8px;padding:10px 14px}
+  footer button{flex:1}
+  #msg{padding:0 14px 10px;color:#86efac;min-height:14px}
+</style></head>
+<body>
+  <header><b>BOLTGET <i>DOWNLOADER</i></b><span id="dot" title="desktop app"></span></header>
+  <div id="list"></div>
+  <div id="empty">No video found on this tab yet. Start playing it, then open this again.</div>
+  <footer><button id="page">Grab this page's video</button><button id="opts" class="g">Options</button></footer>
+  <div id="msg"></div>
+  <script src="popup.js"></script>
+</body></html>

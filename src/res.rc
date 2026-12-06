@@ -1,10 +1,10 @@
-/* GrabStorm resources — icon, version, manifest, brand art (RCDATA) */
+/* BoltGet Downloader resources — icon, version, manifest, brand art (RCDATA) */
 
 1 ICON "res/icon.ico"
 
 1 VERSIONINFO
-FILEVERSION     1,3,0,0
-PRODUCTVERSION  1,3,0,0
+FILEVERSION     1,4,0,0
+PRODUCTVERSION  1,4,0,0
 FILEOS          0x40004L
 FILETYPE        0x1L
 BEGIN
@@ -12,12 +12,12 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "FileDescription",  "GrabStorm - 3SVerse multi-segment download accelerator"
-            VALUE "FileVersion",      "1.3.0.0"
-            VALUE "ProductName",      "GrabStorm"
-            VALUE "ProductVersion",   "1.3.0"
+            VALUE "FileDescription",  "BoltGet Downloader - 3SVerse download accelerator"
+            VALUE "FileVersion",      "1.4.0.0"
+            VALUE "ProductName",      "BoltGet Downloader"
+            VALUE "ProductVersion",   "1.4.0"
             VALUE "LegalCopyright",   "MIT License - Copyright (c) 2026 Abad Umair Channa / 3S Verse"
-            VALUE "OriginalFilename", "GrabStorm.exe"
+            VALUE "OriginalFilename", "BoltGet.exe"
             VALUE "CompanyName",      "3SVerse"
         END
     END

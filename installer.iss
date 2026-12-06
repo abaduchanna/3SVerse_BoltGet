@@ -1,15 +1,15 @@
-; GrabStorm v1.3.0 — 3SVerse multi-segment download accelerator for Windows
-; Per-user installer (no admin). Auto-installs the GrabStorm Integration
+; BoltGet v1.3.0 — 3SVerse multi-segment download accelerator for Windows
+; Per-user installer (no admin). Auto-installs the BoltGet Downloader extension
 ; browser extension into current and future supported Chromium browsers +
-; Firefox via persistent per-user policies, registers the grabstorm:// protocol, and writes a
-; diagnostic log to %LOCALAPPDATA%\3SVerse\GrabStorm\install.log
+; Firefox via persistent per-user policies, registers the boltget:// protocol, and writes a
+; diagnostic log to %LOCALAPPDATA%\3SVerse\BoltGet\install.log
 
-#define AppName "GrabStorm"
-#define AppVer "1.3.0"
+#define AppName "BoltGet Downloader"
+#define AppVer "1.4.0"
 #define ExtId "nihagllklnehadfphpoejpifbnfhdaea"
-#define ExtUpdateUrl "https://abaduchanna.github.io/3SVerse_GrabStorm/update.xml"
+#define ExtUpdateUrl "https://abaduchanna.github.io/3SVerse_BoltGet/update.xml"
 #define ExtSources "https://abaduchanna.github.io/*"
-#define FfXpiUrl "https://abaduchanna.github.io/3SVerse_GrabStorm/GrabStorm.xpi"
+#define FfXpiUrl "https://abaduchanna.github.io/3SVerse_BoltGet/BoltGet.xpi"
 
 [Setup]
 AppId={{6E2F1C44-9A83-4D17-B55B-9C1E2F3A4B5C}}
@@ -17,11 +17,11 @@ AppName={#AppName}
 AppVersion={#AppVer}
 AppPublisher=3SVerse
 AppPublisherURL=https://www.3sverse.com
-DefaultDirName={localappdata}\Programs\GrabStorm
-DefaultGroupName=GrabStorm
-UninstallDisplayIcon={app}\GrabStorm.exe
+DefaultDirName={localappdata}\Programs\BoltGet
+DefaultGroupName=BoltGet
+UninstallDisplayIcon={app}\BoltGet.exe
 OutputDir=Output
-OutputBaseFilename=GrabStorm_v{#AppVer}_Setup
+OutputBaseFilename=BoltGet_v{#AppVer}_Setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -29,27 +29,37 @@ PrivilegesRequired=lowest
 CloseApplications=no
 
 [Files]
-Source: "dist\GrabStorm.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\BoltGet.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\README.md"; DestDir: "{app}"; Flags: ignoreversion
+; unpacked extension for the in-app "Load unpacked" route (Options > Browser extension)
+Source: "dist\extension\*"; DestDir: "{app}\extension"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[InstallDelete]
+; upgrade from the GrabStorm name
+Type: files; Name: "{app}\GrabStorm.exe"
+Type: files; Name: "{group}\GrabStorm.lnk"
+Type: files; Name: "{userdesktop}\GrabStorm.lnk"
 
 [Icons]
-Name: "{group}\GrabStorm"; Filename: "{app}\GrabStorm.exe"
-Name: "{userdesktop}\GrabStorm"; Filename: "{app}\GrabStorm.exe"; Tasks: desktopicon
+Name: "{group}\BoltGet"; Filename: "{app}\BoltGet.exe"
+Name: "{userdesktop}\BoltGet"; Filename: "{app}\BoltGet.exe"; Tasks: desktopicon
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional icons:"
-Name: "browserinteg"; Description: "Auto-install GrabStorm Integration in current and future supported browsers"; GroupDescription: "Browser integration:"; Flags: checkedonce
+Name: "browserinteg"; Description: "Auto-install BoltGet Downloader extension in current and future supported browsers"; GroupDescription: "Browser integration:"; Flags: checkedonce
 
 [Registry]
-Root: HKCU; Subkey: "Software\Classes\grabstorm"; ValueType: string; ValueData: "URL:GrabStorm Protocol"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\grabstorm"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\grabstorm\DefaultIcon"; ValueType: string; ValueData: "{app}\GrabStorm.exe,0"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\grabstorm\shell\open\command"; ValueType: string; ValueData: """{app}\GrabStorm.exe"" ""%1"""; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\3SVerse\GrabStorm"; ValueType: string; ValueName: "AppPath"; ValueData: "{app}\GrabStorm.exe"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\boltget"; ValueType: string; ValueData: "URL:BoltGet Protocol"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\boltget"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\boltget\DefaultIcon"; ValueType: string; ValueData: "{app}\BoltGet.exe,0"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\boltget\shell\open\command"; ValueType: string; ValueData: """{app}\BoltGet.exe"" ""%1"""; Flags: uninsdeletekey
+; old grabstorm:// links from pre-rename extensions still open BoltGet
+Root: HKCU; Subkey: "Software\Classes\grabstorm\shell\open\command"; ValueType: string; ValueData: """{app}\BoltGet.exe"" ""%1"""; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\3SVerse\BoltGet"; ValueType: string; ValueName: "AppPath"; ValueData: "{app}\BoltGet.exe"; Flags: uninsdeletekey
 
 [Run]
-Filename: "{app}\GrabStorm.exe"; Description: "Launch GrabStorm"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\BoltGet.exe"; Description: "Launch BoltGet"; Flags: nowait postinstall skipifsilent
 
 [Code]
 const
@@ -140,10 +150,10 @@ procedure KillRunningApp;
 var
   wnd: HWND;
 begin
-  wnd := FindWindowByClassName('3SVerseGrabStorm');
+  wnd := FindWindowByClassName('3SVerseBoltGet');
   if wnd <> 0 then
   begin
-    LogLine('GrabStorm was running - asked it to close.');
+    LogLine('BoltGet was running - asked it to close.');
     PostMessage(wnd, WM_QUIT_V, 0, 0);
     Sleep(900);
   end;
@@ -157,9 +167,9 @@ var
 begin
   if CurStep <> ssPostInstall then Exit;
   InitBrowserArrays;
-  LogFile := ExpandConstant('{localappdata}') + '\3SVerse\GrabStorm\install.log';
+  LogFile := ExpandConstant('{localappdata}') + '\3SVerse\BoltGet\install.log';
   ForceDirectories(ExtractFilePath(LogFile));
-  LogLine('=== GrabStorm install ' + GetDateTimeString('yyyy/mm/dd hh:nn:ss', '-', ':') + ' ===');
+  LogLine('=== BoltGet install ' + GetDateTimeString('yyyy/mm/dd hh:nn:ss', '-', ':') + ' ===');
 
   KillRunningApp;
 
@@ -176,7 +186,7 @@ begin
     b := DetectBrowser(i);
     { Provision every supported policy root, even when the browser is not yet
       installed. Chromium browsers read it on launch, so later installations
-      receive the extension automatically without rerunning GrabStorm Setup. }
+      receive the extension automatically without rerunning BoltGet Setup. }
     WriteChromiumPolicy(ChromiumRoots[i]);
     if b <> '' then
     begin
@@ -224,9 +234,9 @@ var
 begin
   if CurUninstallStep <> usPostUninstall then Exit;
   InitBrowserArrays;
-  LogFile := ExpandConstant('{localappdata}') + '\3SVerse\GrabStorm\install.log';
+  LogFile := ExpandConstant('{localappdata}') + '\3SVerse\BoltGet\install.log';
   ForceDirectories(ExtractFilePath(LogFile));
-  LogLine('=== GrabStorm uninstall ' + GetDateTimeString('yyyy/mm/dd hh:nn:ss', '-', ':') + ' ===');
+  LogLine('=== BoltGet uninstall ' + GetDateTimeString('yyyy/mm/dd hh:nn:ss', '-', ':') + ' ===');
   for i := 0 to 6 do
   begin
     if RegQueryStringValue(HKEY_CURRENT_USER,
@@ -246,7 +256,7 @@ begin
   end;
   if RegQueryStringValue(HKEY_CURRENT_USER,
       'Software\Policies\Mozilla\Firefox\Extensions\Install', '1', v) and
-     (Pos('GrabStorm.xpi', v) > 0) then
+     (Pos('BoltGet.xpi', v) > 0) then
   begin
     RegDeleteValue(HKEY_CURRENT_USER, 'Software\Policies\Mozilla\Firefox\Extensions\Install', '1');
     RegDeleteKeyIfEmpty(HKEY_CURRENT_USER, 'Software\Policies\Mozilla\Firefox\Extensions\Install');

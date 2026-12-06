@@ -1,4 +1,4 @@
-/* GrabStorm — 3SVerse download accelerator for Windows
+/* BoltGet Downloader — 3SVerse download accelerator for Windows
  * util.h — settings (registry), formatting (network speeds in BITS: Kb/s, Mb/s),
  * filename/URL helpers. MIT License — (c) 2026 Abad Umair Channa / 3S Verse
  */
@@ -7,7 +7,13 @@
 
 #include <windows.h>
 
-#define SETTINGS_KEY L"Software\\3SVerse\\GrabStorm"
+#define SETTINGS_KEY     L"Software\\3SVerse\\BoltGet"
+#define SETTINGS_KEY_OLD L"Software\\3SVerse\\GrabStorm"   /* migrated once */
+#define APP_DATA_DIR     L"3SVerse\\BoltGet"               /* under %LOCALAPPDATA% */
+#define APP_DATA_DIR_OLD L"3SVerse\\GrabStorm"
+
+/* One-time move of settings + queue from the GrabStorm era. */
+void MigrateLegacyData(void);
 
 void SettingsSetStr(const wchar_t *name, const wchar_t *val);
 void SettingsSetInt(const wchar_t *name, int val);

@@ -1,4 +1,4 @@
-/* GrabStorm — engine.h — multi-segment download engine (WinHTTP)
+/* BoltGet Downloader — engine.h — multi-segment download engine (WinHTTP)
  * Dynamic file segmentation, resume, queue. MIT — (c) 2026 Abad Umair Channa / 3S Verse
  */
 #ifndef GS_ENGINE_H
@@ -8,7 +8,7 @@
 
 #define GS_MAXSEG     32
 #define WM_APP_JOB    (WM_APP + 2)   /* wp=job id, lp=1 state/progress changed */
-#define WM_APP_PROTO  (WM_APP + 3)   /* grabstorm:// forwarded at startup      */
+#define WM_APP_PROTO  (WM_APP + 3)   /* boltget:// forwarded at startup      */
 #define WM_APP_TRAY   (WM_APP + 7)   /* tray icon callback                     */
 #define WM_APP_MODAL  (WM_APP + 9)   /* modal helper pump quit                 */
 
@@ -20,6 +20,10 @@ enum {
     ST_ERROR,
     ST_DONE
 };
+
+#define JOB_FILE 0
+#define JOB_HLS  1
+#define JOB_TOOL 2   /* page / DASH via the yt-dlp video helper */
 
 typedef struct Segment {
     unsigned __int64 start;   /* first byte owned by this segment            */
@@ -54,6 +58,9 @@ typedef struct Job {
     volatile LONG     fatal;
     volatile LONG     noMoreData;
     int               resume;          /* try .gstmeta resume on start */
+    int               kind;            /* JOB_FILE or JOB_HLS (stream playlist) */
+    volatile LONG     hlsSegs;         /* HLS: media segments in the playlist  */
+    volatile LONG     hlsDone;         /* HLS: segments already on disk        */
     struct Job       *next;
 } Job;
 
@@ -82,5 +89,31 @@ int  EngineGetSegments(void);
 int  EngineGetMaxActive(void);
 void EngineDefaultDir(wchar_t *out, int cap);
 void EnginePersist(void);       /* atomically save the restart-safe queue */
+
+/* Global bandwidth cap shared by every connection; 0 = unlimited. */
+void EngineSetSpeedLimit(unsigned __int64 bytesPerSec);
+unsigned __int64 EngineGetSpeedLimit(void);
+/* Progress 0..1000 per mille (file bytes or HLS segments), -1 if unknown. */
+int  EngineJobPermille(const Job *j);
+
+/* --- shared with hls.c --------------------------------------------- */
+void EngineThrottle(DWORD bytes);
+/* GET url into a HeapAlloc'd buffer (caller HeapFree). Uses the job's
+ * referrer/cookie. Returns HTTP status, 0 on network error, -1 if cancelled. */
+int  EngineHttpGet(Job *j, const wchar_t *url, BYTE **out, DWORD *len, DWORD maxLen);
+BOOL EngineIsHlsUrl(const wchar_t *url);
+void EngineNotify(Job *j);
+/* hls.c: run a whole HLS job on the job thread; sets j->state. */
+void HlsRun(Job *j, int workers);
+/* tool.c */
+void ToolRun(Job *j, int conns);
+BOOL ToolFind(const wchar_t *exe, wchar_t *out);
+BOOL ToolHelperAvailable(void);
+int  ToolInstallHelper(wchar_t *err, int cap);
+/* Add with an explicit kind (JOB_TOOL for "grab the video on this page"). */
+int  EngineAddKind(const wchar_t *url, const wchar_t *dir, const wchar_t *name,
+                   const wchar_t *referrer, const wchar_t *cookie,
+                   unsigned __int64 expectedSize, int kind, int startNow);
+BOOL EngineIsDashUrl(const wchar_t *url);
 
 #endif

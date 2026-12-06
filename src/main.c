@@ -1,7 +1,7 @@
-/* 3SVerse GrabStorm v1.3.0 — multi-segment download accelerator for Windows
+/* 3SVerse BoltGet Downloader v1.4.0 — multi-segment download accelerator for Windows
  * MIT License — Copyright (c) 2026 Abad Umair Channa / 3S Verse
  *
- * Clean-room statement: GrabStorm is an independent, original implementation
+ * Clean-room statement: BoltGet is an independent, original implementation
  * written from scratch. No code, assets or resources from any other product.
  *
  * Brand system = the 3SVerse xfer design tokens (canvas #07060b, warm text,
@@ -9,7 +9,7 @@
  * cards radius 14, cyan->magenta CTAs, standard 3SVerse footer), dark + light.
  *
  * Engine: WinHTTP, dynamic file segmentation (up to 32 connections), resume
- * via .gstmeta, retry with backoff, queue, clipboard monitor, grabstorm://
+ * via .bgmeta, retry with backoff, queue, clipboard monitor, boltget://
  * protocol. Browser integration: loopback HTTP bridge (silent capture,
  * token-authed /add, presence probe) + policy-installed extension.
  */
@@ -27,18 +27,23 @@
 #include "util.h"
 #include "engine.h"
 #include "bridge.h"
+#include "browser.h"
+#include <uxtheme.h>
 
 /* GDI+ opaque types (flat API) */
 typedef struct GpGraphics GpGraphics;
 typedef struct GpImage GpImage;
 typedef struct GpImageAttributes GpImageAttributes;
 
-#define APP_TITLEW  L"3SVerse GrabStorm v1.3.0"
-#define APP_CLASSW  L"3SVerseGrabStorm"
+#define APP_TITLEW  L"BoltGet Downloader v1.4.0"
+#define APP_NAMEW   L"BoltGet Downloader"
+#define APP_CLASSW  L"3SVerseBoltGet"
 #define BTN_CLASSW  L"3SVBtn"
-#define ADD_CLASSW  L"GSAddDlg"
-#define OPT_CLASSW  L"GSOptDlg"
-#define APP_VER_A   L"v1.3.0"
+#define ADD_CLASSW  L"BGAddDlg"
+#define OPT_CLASSW  L"BGOptDlg"
+#define APP_VER_A   L"v1.4.0"
+#define PROTO_W     L"boltget://"
+#define PROTO_OLD_W L"grabstorm://"
 
 /* embedded brand art (RCDATA in src/res.rc) */
 #define RES_LOGO    101
@@ -54,6 +59,7 @@ typedef struct GpImageAttributes GpImageAttributes;
 #define IDC_STOPALL  115
 #define IDC_DEL      116
 #define IDC_OPT      117
+#define IDC_LIMIT    118
 #define IDC_LIST     120
 
 /* add-url dialog ids */
@@ -77,8 +83,17 @@ typedef struct GpImageAttributes GpImageAttributes;
 #define IDC_OTOKEN   229
 #define IDC_OTGEN    230
 #define IDC_OBRIDGE  231
+#define IDC_OLIMIT   232
+#define IDC_OAFTER   233
+#define IDC_OSCHED   234
+#define IDC_OSTIME   235
+#define IDC_OCATS    236
+#define IDC_OEXT     237
+#define IDC_OEXTRM   238
+#define IDC_OHELP    239
+#define IDC_OEXTMAN  240
 
-/* list context menu ids */
+/* list / tray menu ids */
 #define MNU_OPENFILE  9001
 #define MNU_OPENFOLD  9002
 #define MNU_PAUSE     9003
@@ -91,14 +106,36 @@ typedef struct GpImageAttributes GpImageAttributes;
 #define MNU_STARTALL  9011
 #define MNU_STOPALL   9012
 #define MNU_EXIT      9013
+#define MNU_CANCELACT 9014
+
+#define WM_APP_HELPER (WM_APP + 20)   /* wp = 0 ok / 1 failed, lp = HeapAlloc'd message */
 
 #define BSTYLE_PRIMARY 0
 #define BSTYLE_GHOST   1
 #define BSTYLE_TOGGLE  2
 
-#define CLIENT_W  780
-#define CLIENT_H  620
-#define FOOTER_H  32
+/* layout (client pixels; the window is resizable, these are minimums / bands) */
+#define START_W   1120
+#define START_H   700
+#define MIN_W     920
+#define MIN_H     580
+#define HEADER_H  64
+#define TOOL_Y    76
+#define TOOL_H    40
+#define BODY_Y    128
+#define SIDE_W    196
+#define DETAIL_H  128
+#define STATUS_H  26
+#define FOOTER_H  28
+#define CAT_ROW_H 30
+
+/* sidebar categories (IDM-style) */
+enum { CAT_ALL, CAT_UNFIN, CAT_FIN, CAT_QUEUED, CAT_SEP,
+       CAT_COMP, CAT_DOC, CAT_MUSIC, CAT_PROG, CAT_VIDEO, CAT_OTHER, CAT_N };
+
+#define CLIENT_W g_cw
+#define CLIENT_H g_ch
+static int g_cw = START_W, g_ch = START_H;
 
 /* ------------------------------------------------------------------ */
 /* palette — DARK values are the exact xfer / 3sverse.com brand tokens */
@@ -164,8 +201,6 @@ static HWND g_hTheme, g_hAdd, g_hStart, g_hStartAll, g_hStop, g_hStopAll, g_hDel
 static HFONT g_hFont, g_hFontBtn, g_hMono, g_hH1, g_hSub, g_hLbl, g_hChip, g_hFoot;
 static HBRUSH g_brBg, g_brField;
 static RECT g_rcCardList, g_rcChip, g_rcFooter, g_rcStatus;
-static double g_phase = 0.0;
-static int    g_tick  = 0;
 static wchar_t g_clipExts[512];
 static wchar_t g_defDir[MAX_PATH];
 
@@ -181,6 +216,9 @@ static HWND    g_aUrl, g_aName, g_aDir, g_aBrowse, g_aDown, g_aQueue, g_aCancel;
 static HWND g_hOptDlg;
 static HWND g_oSeg, g_oMap, g_oDir, g_oBrowse, g_oClip, g_oSave, g_oCancel;
 static HWND g_oPort, g_oToken, g_oTgen, g_oBridge;
+static HWND g_oLimit, g_oAfter, g_oSched, g_oHelp, g_oExt, g_oExtMan, g_oExtRm;
+static int  g_afterSel = 0;
+static wchar_t g_optMsg[400];
 static BOOL g_clipOn = TRUE;
 static BOOL g_bridgeOn = TRUE;
 
@@ -461,6 +499,7 @@ static void RebuildBrushes(void)
     g_brField = CreateSolidBrush(g_pal.fieldBg);
 }
 
+static void StyleList(void);
 static void ToggleTheme(HWND hwnd)
 {
     g_dark = !g_dark;
@@ -469,6 +508,7 @@ static void ToggleTheme(HWND hwnd)
     RebuildBrushes();
     ApplyDwm(hwnd);
     if (g_hTheme) SetWindowTextW(g_hTheme, g_dark ? L"Light mode" : L"Dark mode");
+    StyleList();
     InvalidateRect(hwnd, NULL, TRUE);
 }
 
@@ -627,6 +667,15 @@ static void BtnPaint(HWND h, BTNSTATE *st)
     dc = BeginPaint(h, &ps);
     GetClientRect(h, &r);
     rt = r;
+    {   /* paint the corners in whatever the button sits on */
+        RECT wr;
+        POINT pt;
+        GetWindowRect(h, &wr);
+        pt.x = wr.left; pt.y = wr.top;
+        ScreenToClient(GetParent(h), &pt);
+        FillSolid(dc, r, GetParent(h) != g_hMain ? g_pal.card
+                          : (pt.y < HEADER_H ? g_pal.card : g_pal.bg));
+    }
     GetWindowTextW(h, t, 64);
     txtc = g_pal.txtDim;
     fill = g_pal.card;
@@ -808,7 +857,7 @@ static void TrayAdd(void)
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_APP_TRAY;
     g_nid.hIcon = g_hIcon;
-    lstrcpyW(g_nid.szTip, L"GrabStorm");
+    lstrcpyW(g_nid.szTip, APP_NAMEW);
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
 
@@ -920,8 +969,8 @@ static LRESULT CALLBACK AddDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             int hgt = 284 + 2 * GetSystemMetrics(SM_CYFIXEDFRAME) + GetSystemMetrics(SM_CYCAPTION);
             SetWindowPos(hwnd, NULL,
                          wa.left + ((wa.right - wa.left) - w) / 2,
-                         wa.top + ((wa.bottom - wa.top) - hgt) / 2, 0, 0,
-                         SWP_NOSIZE | SWP_NOZORDER);
+                         wa.top + ((wa.bottom - wa.top) - hgt) / 2, w, hgt,
+                         SWP_NOZORDER);
         }
         return 0;
     }
@@ -1000,6 +1049,21 @@ static void BridgeToggleText(void)
                                                         : L"Browser bridge: Off");
 }
 
+static const wchar_t *g_afterTxt[4] = {
+    L"When done: do nothing", L"When done: exit BoltGet", L"When done: sleep PC", L"When done: shut down PC" };
+
+static DWORD WINAPI HelperInstallThread(LPVOID unused)
+{
+    wchar_t err[200] = L"";
+    wchar_t *m = (wchar_t *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, 400 * sizeof(wchar_t));
+    int rc = ToolInstallHelper(err, 200);
+    (void)unused;
+    if (m) _snwprintf(m, 400, rc == 0 ? L"Video helper installed (checksum verified). Page links and blocked-download sites now work."
+                                      : L"Video helper install failed: %s", err);
+    PostMessageW(g_hMain, WM_APP_HELPER, rc != 0, (LPARAM)m);
+    return 0;
+}
+
 static LRESULT CALLBACK OptDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
@@ -1040,6 +1104,40 @@ static LRESULT CALLBACK OptDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP,
                                   232, 458, 120, 40, hwnd, (HMENU)IDC_OCANCEL, h,
                                   (LPVOID)(INT_PTR)BSTYLE_GHOST);
+        {   /* right column */
+            HWND *cs[2];
+            wchar_t nm[300] = L"";
+            int nb;
+            g_oLimit = CreateWindowW(L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER,
+                                     488, 64, 140, 30, hwnd, (HMENU)IDC_OLIMIT, h, NULL);
+            g_oSched = CreateWindowW(L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                                     648, 64, 120, 30, hwnd, (HMENU)IDC_OSTIME, h, NULL);
+            cs[0] = &g_oLimit; cs[1] = &g_oSched;
+            g_afterSel = SettingsGetInt(L"AfterDone", 0) & 3;
+            g_oAfter = CreateWindowW(BTN_CLASSW, g_afterTxt[g_afterSel], WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                                     488, 122, 280, 34, hwnd, (HMENU)IDC_OAFTER, h, (LPVOID)(INT_PTR)BSTYLE_TOGGLE);
+            g_oHelp = CreateWindowW(BTN_CLASSW, ToolHelperAvailable() ? L"Video helper: installed - update" : L"Install video helper",
+                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                                    488, 196, 300, 36, hwnd, (HMENU)IDC_OHELP, h, (LPVOID)(INT_PTR)BSTYLE_GHOST);
+            nb = BrowserDetect(nm, 300);
+            g_oExt = CreateWindowW(BTN_CLASSW, L"Install in all browsers", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                                   488, 286, 210, 36, hwnd, (HMENU)IDC_OEXT, h, (LPVOID)(INT_PTR)BSTYLE_PRIMARY);
+            g_oExtMan = CreateWindowW(BTN_CLASSW, L"Load unpacked...", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                                      706, 286, 150, 36, hwnd, (HMENU)IDC_OEXTMAN, h, (LPVOID)(INT_PTR)BSTYLE_GHOST);
+            g_oExtRm = CreateWindowW(BTN_CLASSW, L"Remove", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                                     488, 330, 120, 30, hwnd, (HMENU)IDC_OEXTRM, h, (LPVOID)(INT_PTR)BSTYLE_GHOST);
+            _snwprintf(g_optMsg, 400, nb ? L"Found: %s" : L"No supported browser found.", nm);
+            _snwprintf(buf, 32, L"%d", (int)(EngineGetSpeedLimit() / 1024));
+            SetWindowTextW(g_oLimit, buf);
+            SettingsGetStr(L"SchedStart", nm, 16, L"");
+            SetWindowTextW(g_oSched, nm);
+            for (nb = 0; nb < 2; nb++) { SendMessageW(*cs[nb], WM_SETFONT, (WPARAM)g_hFont, TRUE); SubField(*cs[nb]); }
+            SendMessageW(g_oAfter, WM_SETFONT, (WPARAM)g_hFontBtn, TRUE);
+            SendMessageW(g_oHelp, WM_SETFONT, (WPARAM)g_hFontBtn, TRUE);
+            SendMessageW(g_oExt, WM_SETFONT, (WPARAM)g_hFontBtn, TRUE);
+            SendMessageW(g_oExtMan, WM_SETFONT, (WPARAM)g_hFontBtn, TRUE);
+            SendMessageW(g_oExtRm, WM_SETFONT, (WPARAM)g_hFontBtn, TRUE);
+        }
         _snwprintf(buf, 32, L"%d", EngineGetSegments());
         SetWindowTextW(g_oSeg, buf);
         _snwprintf(buf, 32, L"%d", EngineGetMaxActive());
@@ -1073,12 +1171,12 @@ static LRESULT CALLBACK OptDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         SubField(g_oToken);
         SetFocus(g_oSeg);
         {
-            int w = 460 + 2 * GetSystemMetrics(SM_CXFIXEDFRAME);
+            int w = 900 + 2 * GetSystemMetrics(SM_CXFIXEDFRAME);
             int hgt = 514 + 2 * GetSystemMetrics(SM_CYFIXEDFRAME) + GetSystemMetrics(SM_CYCAPTION);
             SetWindowPos(hwnd, NULL,
                          wa.left + ((wa.right - wa.left) - w) / 2,
-                         wa.top + ((wa.bottom - wa.top) - hgt) / 2, 0, 0,
-                         SWP_NOSIZE | SWP_NOZORDER);
+                         wa.top + ((wa.bottom - wa.top) - hgt) / 2, w, hgt,
+                         SWP_NOZORDER);
         }
         return 0;
     }
@@ -1094,6 +1192,22 @@ static LRESULT CALLBACK OptDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             FillSolid(mem, r, g_pal.bg);
             card.left = 16; card.top = 36; card.right = 444; card.bottom = 446;
             FillRound(mem, card, 14, g_pal.card, g_pal.border);
+            SetBkMode(mem, TRANSPARENT);
+            card.left = 456; card.right = r.right - 16;
+            FillRound(mem, card, 14, g_pal.card, g_pal.border);
+            PaintTextMono(mem, L"SPEED LIMIT (KB/S)", (RECT){ 488, 46, 640, 62 }, g_hLbl, g_pal.txtMute, 1, DT_LEFT);
+            PaintTextMono(mem, L"START QUEUE AT (HH:MM)", (RECT){ 648, 46, 860, 62 }, g_hLbl, g_pal.txtMute, 1, DT_LEFT);
+            PaintTextMono(mem, L"VIDEO HELPER \x2014 PAGE LINKS + SITES THAT BLOCK DOWNLOADS",
+                          (RECT){ 488, 178, 880, 194 }, g_hLbl, g_pal.txtMute, 1, DT_LEFT);
+            PaintTextMono(mem, L"BROWSER EXTENSION \x2014 HOVER BUTTON + VIDEO DETECTION",
+                          (RECT){ 488, 268, 880, 284 }, g_hLbl, g_pal.txtMute, 1, DT_LEFT);
+            {
+                RECT mr = { 488, 370, r.right - 30, 440 };
+                HGDIOBJ of = SelectObject(mem, g_hFont);
+                SetTextColor(mem, g_pal.txtDim);
+                DrawTextW(mem, g_optMsg, -1, &mr, DT_LEFT | DT_WORDBREAK);
+                SelectObject(mem, of);
+            }
             SetBkMode(mem, TRANSPARENT);
             PaintTextMono(mem, L"SEGMENTS PER DOWNLOAD (1-32)",
                           (RECT){ 28, 46, 400, 62 }, g_hLbl, g_pal.txtMute, 1, DT_LEFT);
@@ -1150,6 +1264,11 @@ static LRESULT CALLBACK OptDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             SettingsSetInt(L"BridgeOn", g_bridgeOn ? 1 : 0);
             SettingsSetInt(L"BridgePort", port);
             if (tb[0]) SettingsSetStr(L"BridgeToken", tb);
+            GetWindowTextW(g_oLimit, b, 32);
+            EngineSetSpeedLimit((unsigned __int64)wcstoul(b, NULL, 10) * 1024);
+            GetWindowTextW(g_oSched, b, 32);
+            SettingsSetStr(L"SchedStart", b);
+            SettingsSetInt(L"AfterDone", g_afterSel);
             BridgeRestart(g_hMain);
             ModalQuit(hwnd);
             return 0;
@@ -1167,6 +1286,41 @@ static LRESULT CALLBACK OptDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case IDC_OBRIDGE:
             g_bridgeOn = !g_bridgeOn;
             BridgeToggleText();
+            return 0;
+        case IDC_OAFTER:
+            g_afterSel = (g_afterSel + 1) & 3;
+            SetWindowTextW(g_oAfter, g_afterTxt[g_afterSel]);
+            return 0;
+        case IDC_OHELP:
+            EnableWindow(g_oHelp, FALSE);
+            SetWindowTextW(g_oHelp, L"Downloading helper...");
+            lstrcpynW(g_optMsg, L"Downloading yt-dlp from its official GitHub release and verifying SHA-256...", 400);
+            InvalidateRect(hwnd, NULL, FALSE);
+            CloseHandle(CreateThread(NULL, 0, HelperInstallThread, NULL, 0, NULL));
+            return 0;
+        case IDC_OEXT: {
+            wchar_t rp[300];
+            int n = BrowserInstallPolicies(rp, 300);
+            _snwprintf(g_optMsg, 400, n ? L"Policy written for: %s. Restart those browsers. If the extension does not appear "
+                                         L"(Chrome/Edge ignore it on home PCs), use Load unpacked."
+                                       : L"No supported browser found.", rp);
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
+        case IDC_OEXTMAN: {
+            wchar_t rp[300], dir[MAX_PATH];
+            int n = BrowserManualInstall(hwnd, rp, 300);
+            BrowserExtensionPath(dir);
+            if (n < 0) lstrcpynW(g_optMsg, L"Extension folder not found next to BoltGet.exe - reinstall BoltGet.", 400);
+            else _snwprintf(g_optMsg, 400, L"Opened extensions page in: %s. Turn on Developer mode, click Load unpacked, "
+                                          L"paste the folder (already copied): %s", n ? rp : L"(none)", dir);
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
+        case IDC_OEXTRM:
+            BrowserRemovePolicies();
+            lstrcpynW(g_optMsg, L"BoltGet extension policies removed. Restart browsers.", 400);
+            InvalidateRect(hwnd, NULL, FALSE);
             return 0;
         case IDC_OTGEN: {
             wchar_t tb[128];
@@ -1187,6 +1341,7 @@ static LRESULT CALLBACK OptDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 /* ------------------------------------------------------------------ */
 /* dialog launchers                                                    */
 /* ------------------------------------------------------------------ */
+static int AddBatch(const wchar_t *url, const wchar_t *dir, int startNow);
 static void OpenAddDlg(const wchar_t *url)
 {
     if (g_hAddDlg) { SetForegroundWindow(g_hAddDlg); return; }
@@ -1206,7 +1361,8 @@ static void OpenAddDlg(const wchar_t *url)
         wchar_t dir[MAX_PATH], nm[160];
         lstrcpynW(dir, g_addDirOut[0] ? g_addDirOut : g_defDir, MAX_PATH);
         lstrcpynW(nm, g_addName, 160);
-        EngineAdd(g_addUrl, dir, nm, g_addResult == 1);
+        if (!AddBatch(g_addUrl, dir, g_addResult == 1))
+            EngineAdd(g_addUrl, dir, nm, g_addResult == 1);
         EngineTick();
     }
 }
@@ -1214,14 +1370,68 @@ static void OpenAddDlg(const wchar_t *url)
 static void OpenOptsDlg(void)
 {
     if (g_hOptDlg) { SetForegroundWindow(g_hOptDlg); return; }
-    g_hOptDlg = CreateWindowW(OPT_CLASSW, L"GrabStorm options",
+    g_hOptDlg = CreateWindowW(OPT_CLASSW, L"BoltGet options",
         WS_POPUP | WS_CAPTION | WS_SYSMENU,
-        CW_USEDEFAULT, CW_USEDEFAULT, 460, 514,
+        CW_USEDEFAULT, CW_USEDEFAULT, 900, 514,
         g_hMain, NULL, g_hInst, NULL);
     ApplyDwm(g_hOptDlg);
     RunModal(g_hOptDlg);
     g_hOptDlg = NULL;
 }
+
+/* ------------------------------------------------------------------ */
+/* categories + filtered view (IDM-style sidebar)                      */
+/* ------------------------------------------------------------------ */
+static const wchar_t *g_catName[CAT_N] = {
+    L"All downloads", L"Unfinished", L"Finished", L"Queued", L"",
+    L"Compressed", L"Documents", L"Music", L"Programs", L"Video", L"Other"
+};
+static int   g_cat = CAT_ALL;
+static Job  *g_view[4096];
+static int   g_viewN = 0;
+static RECT  g_rcSide, g_rcDetail, g_rcHeader;
+
+static int JobType(Job *j)
+{
+    const wchar_t *n = j->file[0] ? j->file : j->url;
+    if (j->kind != JOB_FILE) return CAT_VIDEO;
+    if (ExtInListW(n, L"zip rar 7z gz tgz tar bz2 xz iso img cab zst")) return CAT_COMP;
+    if (ExtInListW(n, L"pdf doc docx xls xlsx ppt pptx txt rtf epub odt csv")) return CAT_DOC;
+    if (ExtInListW(n, L"mp3 flac wav ogg m4a aac opus wma")) return CAT_MUSIC;
+    if (ExtInListW(n, L"exe msi msix appx apk dmg pkg deb rpm appimage")) return CAT_PROG;
+    if (ExtInListW(n, L"mp4 mkv avi mov webm flv wmv ts m4v 3gp mpg mpeg")) return CAT_VIDEO;
+    return CAT_OTHER;
+}
+
+static BOOL InCat(Job *j, int cat)
+{
+    switch (cat) {
+    case CAT_ALL:    return TRUE;
+    case CAT_UNFIN:  return j->state != ST_DONE;
+    case CAT_FIN:    return j->state == ST_DONE;
+    case CAT_QUEUED: return j->state == ST_QUEUED;
+    case CAT_SEP:    return FALSE;
+    }
+    return JobType(j) == cat;
+}
+
+static int CatCount(int cat)
+{
+    Job *j;
+    int n = 0;
+    for (j = EngineFirst(); j; j = j->next) if (InCat(j, cat)) n++;
+    return n;
+}
+
+static void BuildView(void)
+{
+    Job *j;
+    g_viewN = 0;
+    for (j = EngineFirst(); j && g_viewN < 4096; j = j->next)
+        if (InCat(j, g_cat)) g_view[g_viewN++] = j;
+}
+
+static Job *ViewAt(int i) { return (i >= 0 && i < g_viewN) ? g_view[i] : NULL; }
 
 /* ------------------------------------------------------------------ */
 /* list helpers                                                        */
@@ -1256,12 +1466,14 @@ static Job *SelJob(void)
     int idx = (int)SendMessageW(g_hList, LVM_GETNEXTITEM, (WPARAM)-1,
                                 MAKELPARAM(LVNI_SELECTED, 0));
     if (idx < 0) return NULL;
-    return EngineAt(idx);
+    return ViewAt(idx);
 }
 
 static void RefreshList(int invalidateAll)
 {
-    int n = EngineCount();
+    int n;
+    BuildView();
+    n = g_viewN;
     SendMessageW(g_hList, WM_SETREDRAW, FALSE, 0);
     ListView_SetItemCountEx(g_hList, n, LVSICF_NOINVALIDATEALL);
     SendMessageW(g_hList, WM_SETREDRAW, TRUE, 0);
@@ -1303,7 +1515,7 @@ static void CopyJobUrl(Job *j)
     }
 }
 
-/* grabstorm://add?u=...&r=... */
+/* boltget://add?u=...&r=... */
 static BOOL ParseProtoUrl(const wchar_t *link, wchar_t *u, int ucap)
 {
     const wchar_t *q = wcschr(link, L'?');
@@ -1364,98 +1576,192 @@ static void OnClipboardUpdate(void)
 static void PaintHeader(HDC dc)
 {
     UINT lw = 0, lh = 0;
-    int logoH = 46, logoW = 152;
+    int logoH = 30, logoW = 100, x = 20;
+    FillSolid(dc, g_rcHeader, g_pal.card);
+    FillSolid(dc, (RECT){ 0, g_rcHeader.bottom - 1, CLIENT_W, g_rcHeader.bottom }, g_pal.border);
     SetBkMode(dc, TRANSPARENT);
     if (g_imgLogo) {
         p_GdipGetImageWidth(g_imgLogo, &lw);
         p_GdipGetImageHeight(g_imgLogo, &lh);
         if (lw && lh) logoW = (int)(logoH * lw / lh);
-        DrawBrandImage(dc, g_imgLogo, CLIENT_W / 2, 32, logoW, logoH, 0.0, NULL);
-    } else {
-        PaintTextMono(dc, L"3SVERSE", (RECT){ 0, 20, CLIENT_W, 44 }, g_hH1, g_pal.txt, 3,
-                      DT_CENTER);
+        DrawBrandImage(dc, g_imgLogo, x + logoW / 2, HEADER_H / 2, logoW, logoH, 0.0, NULL);
+        x += logoW + 14;
+        FillSolid(dc, (RECT){ x, 18, x + 1, HEADER_H - 18 }, g_pal.border);
+        x += 14;
     }
     {
-        const WCHAR *p1 = L"3SVERSE ";
-        const WCHAR *p2 = L"GRABSTORM";
-        SIZE s1, s2;
-        int x0, extra = 3;
+        const WCHAR *p1 = L"BOLTGET ";
+        const WCHAR *p2 = L"DOWNLOADER";
+        SIZE s1;
         HGDIOBJ of = SelectObject(dc, g_hH1);
         GetTextExtentPoint32W(dc, p1, (int)wcslen(p1), &s1);
-        GetTextExtentPoint32W(dc, p2, (int)wcslen(p2), &s2);
         SelectObject(dc, of);
-        s1.cx += extra * (int)wcslen(p1);
-        s2.cx += extra * (int)wcslen(p2);
-        x0 = (CLIENT_W - (s1.cx + s2.cx)) / 2;
-        PaintTextMono(dc, p1, (RECT){ x0, 62, x0 + s1.cx + 4, 80 }, g_hH1, g_pal.txt, extra, DT_LEFT);
-        PaintTextMono(dc, p2, (RECT){ x0 + s1.cx, 62, x0 + s1.cx + s2.cx + 8, 80 },
-                      g_hH1, g_pal.cyan, extra, DT_LEFT);
+        s1.cx += 2 * (int)wcslen(p1);
+        PaintTextMono(dc, p1, (RECT){ x, 13, x + s1.cx + 4, 33 }, g_hH1, g_pal.txt, 2, DT_LEFT);
+        PaintTextMono(dc, p2, (RECT){ x + s1.cx, 13, x + s1.cx + 200, 33 }, g_hH1, g_pal.cyan, 2, DT_LEFT);
+        PaintTextMono(dc, L"32 CONNECTIONS \x2022 HLS + PAGE VIDEO \x2022 RESUME \x2022 100% LOCAL",
+                      (RECT){ x, 36, x + 520, 52 }, g_hSub, g_pal.txtMute, 1, DT_LEFT);
     }
-    PaintTextMono(dc, L"MULTI-SEGMENT ACCELERATOR \x2022 PAUSE/RESUME \x2022 100% LOCAL \x2022 NO CLOUD",
-                  (RECT){ 0, 84, CLIENT_W, 100 }, g_hSub, g_pal.cyan, 3, DT_CENTER);
 }
 
 static void PaintChip(HDC dc)
 {
     RECT r = g_rcChip;
     int cy = (r.top + r.bottom) / 2;
-    double pulse = 0.5 + 0.5 * sin(g_phase * 2.6);
     COLORREF dotc;
     int act = EngineActiveCount(), qd = EngineQueuedCount();
     wchar_t t[160];
 
-    FillRound(dc, r, 13, g_pal.card, g_pal.border);
+    FillRound(dc, r, 13, g_pal.bg, g_pal.border);
     if (act > 0) {
         wchar_t sp[48];
         FormatSpeedBits(EngineAggSpeed(), sp, 48);
-        _snwprintf(t, 160, L"DOWNLOADING \x2022 %d ACTIVE \x2022 %s", act, sp);
-        dotc = Lerp(Shade(g_pal.cyan, 0.45), g_pal.cyan, pulse);
+        _snwprintf(t, 160, L"%d ACTIVE \x2022 %s", act, sp);
+        dotc = g_pal.cyan;
     } else if (qd > 0) {
         _snwprintf(t, 160, L"READY \x2022 %d QUEUED", qd);
-        dotc = Lerp(Shade(g_pal.lime, 0.7), g_pal.lime, pulse);
+        dotc = g_pal.lime;
     } else {
-        lstrcpynW(t, L"READY \x2022 COPY A LINK TO GRAB", 160);
+        lstrcpynW(t, L"READY", 160);
         dotc = g_pal.lime;
     }
-    PaintTextMono(dc, t, (RECT){ r.left + 30, r.top, r.right - 14, r.bottom },
+    PaintTextMono(dc, t, (RECT){ r.left + 28, r.top, r.right - 12, r.bottom },
                   g_hChip, g_pal.txtDim, 1, DT_LEFT);
     {
         HBRUSH b = CreateSolidBrush(dotc);
         HGDIOBJ ob = SelectObject(dc, b);
         HPEN np = (HPEN)GetStockObject(NULL_PEN);
         HGDIOBJ op = SelectObject(dc, np);
-        Ellipse(dc, r.left + 18, cy - 4, r.left + 26, cy + 4);
+        Ellipse(dc, r.left + 12, cy - 4, r.left + 20, cy + 4);
         SelectObject(dc, ob);
         SelectObject(dc, op);
         DeleteObject(b);
     }
 }
 
+static int SideHit(int y)
+{
+    int i = (y - g_rcSide.top - 12) / CAT_ROW_H;
+    if (y < g_rcSide.top + 12 || i < 0 || i >= CAT_N || i == CAT_SEP) return -1;
+    return i;
+}
+
+static void PaintSidebar(HDC dc)
+{
+    int i;
+    FillRound(dc, g_rcSide, 12, g_pal.card, g_pal.border);
+    for (i = 0; i < CAT_N; i++) {
+        RECT row = { g_rcSide.left + 8, g_rcSide.top + 12 + i * CAT_ROW_H,
+                     g_rcSide.right - 8, g_rcSide.top + 12 + (i + 1) * CAT_ROW_H };
+        wchar_t cnt[16];
+        if (i == CAT_SEP) {
+            FillSolid(dc, (RECT){ row.left + 6, (row.top + row.bottom) / 2,
+                                  row.right - 6, (row.top + row.bottom) / 2 + 1 }, g_pal.border);
+            continue;
+        }
+        if (row.bottom > g_rcSide.bottom - 6) break;
+        if (i == g_cat) {
+            FillRound(dc, (RECT){ row.left, row.top + 2, row.right, row.bottom - 2 }, 8,
+                      Shade(g_pal.cyan, g_dark ? 0.22 : 0.86), Shade(g_pal.cyan, g_dark ? 0.4 : 0.7));
+        }
+        PaintTextMono(dc, g_catName[i], (RECT){ row.left + 12, row.top, row.right - 40, row.bottom },
+                      g_hFont, i == g_cat ? g_pal.txt : g_pal.txtDim, 0, DT_LEFT);
+        _snwprintf(cnt, 16, L"%d", CatCount(i));
+        PaintTextMono(dc, cnt, (RECT){ row.right - 44, row.top, row.right - 10, row.bottom },
+                      g_hChip, g_pal.txtMute, 0, DT_RIGHT);
+    }
+}
+
+static Job *SelJob(void);
+
+/* IDM-style connection map: one strip, each segment's downloaded span lit */
+static void PaintDetail(HDC dc)
+{
+    RECT r = g_rcDetail;
+    Job *j = SelJob();
+    wchar_t a[400], b[200];
+    FillRound(dc, r, 12, g_pal.card, g_pal.border);
+    if (!j) {
+        PaintTextMono(dc, L"Select a download to see its connections, speed and progress.",
+                      (RECT){ r.left + 18, r.top, r.right - 18, r.bottom }, g_hFont, g_pal.txtMute, 0, DT_LEFT);
+        return;
+    }
+    PaintTextMono(dc, JobDisplayName(j), (RECT){ r.left + 18, r.top + 10, r.right - 220, r.top + 30 },
+                  g_hFontBtn, g_pal.txt, 0, DT_LEFT);
+    PaintTextMono(dc, j->url, (RECT){ r.left + 18, r.top + 30, r.right - 220, r.top + 48 },
+                  g_hChip, g_pal.txtMute, 0, DT_LEFT);
+    {
+        wchar_t gs[48], ts[48], sp[48];
+        FormatSizeBytes((unsigned __int64)j->got, gs, 48);
+        if (j->total) FormatSizeBytes(j->total, ts, 48); else lstrcpynW(ts, L"?", 48);
+        if (j->speed > 1 && j->state == ST_DOWNLOADING) FormatSpeedBits(j->speed, sp, 48);
+        else lstrcpynW(sp, L"--", 48);
+        if (j->kind == JOB_HLS)
+            _snwprintf(b, 200, L"Stream \x2022 %ld/%ld parts", j->hlsDone, j->hlsSegs);
+        else if (j->kind == JOB_TOOL)
+            lstrcpynW(b, L"Page video (helper)", 200);
+        else
+            _snwprintf(b, 200, L"%ld of %d connections%s", j->activeSegs, j->nseg ? j->nseg : EngineGetSegments(),
+                       j->ranges < 0 ? L" \x2022 no resume" : L"");
+        _snwprintf(a, 400, L"%s / %s   \x2022   %s   \x2022   %s", gs, ts, sp, b);
+    }
+    PaintTextMono(dc, a, (RECT){ r.left + 18, r.top + 50, r.right - 18, r.top + 70 },
+                  g_hChip, g_pal.txtDim, 0, DT_LEFT);
+    {
+        RECT bar = { r.left + 18, r.top + 78, r.right - 18, r.bottom - 14 };
+        int W = bar.right - bar.left;
+        FillRound(dc, bar, 6, g_pal.fieldBg, g_pal.border);
+        if (j->kind == JOB_FILE && j->total && j->nseg > 0 && j->state == ST_DOWNLOADING) {
+            int i;
+            for (i = 0; i < j->nseg; i++) {
+                Segment *s = &j->segs[i];
+                unsigned __int64 e = s->end > j->total ? j->total : s->end;
+                int x0 = bar.left + 2 + (int)((double)s->start / j->total * (W - 4));
+                int x1 = bar.left + 2 + (int)((double)(s->pos < e ? s->pos : e) / j->total * (W - 4));
+                int xe = bar.left + 2 + (int)((double)e / j->total * (W - 4));
+                if (x1 > x0) FillHGrad(dc, (RECT){ x0, bar.top + 3, x1, bar.bottom - 3 }, g_pal.cyan, g_pal.mag, 8);
+                if (xe > x0 + 2) FillSolid(dc, (RECT){ xe - 1, bar.top + 2, xe, bar.bottom - 2 }, g_pal.bg);
+            }
+        } else {
+            int pm = EngineJobPermille(j);
+            if (pm > 0) {
+                int w = (W - 4) * pm / 1000;
+                FillHGrad(dc, (RECT){ bar.left + 2, bar.top + 3, bar.left + 2 + w, bar.bottom - 3 },
+                          g_pal.cyan, g_pal.mag, 24);
+            }
+        }
+    }
+}
+
 static void PaintFooter(HDC dc)
 {
     FillSolid(dc, g_rcFooter, g_pal.card);
-    {
-        RECT b = { 0, g_rcFooter.top, CLIENT_W, g_rcFooter.top + 1 };
-        FillSolid(dc, b, g_pal.border);
-    }
+    FillSolid(dc, (RECT){ 0, g_rcFooter.top, CLIENT_W, g_rcFooter.top + 1 }, g_pal.border);
     PaintTextMono(dc, L"DEVELOPED BY WWW.3SVERSE.COM",
                   (RECT){ 0, g_rcFooter.top, CLIENT_W, g_rcFooter.bottom },
                   g_hFoot, g_pal.footTxt, 1, DT_CENTER);
     PaintTextMono(dc, APP_VER_A,
-                  (RECT){ CLIENT_W - 90, g_rcFooter.top, CLIENT_W - 10, g_rcFooter.bottom },
+                  (RECT){ CLIENT_W - 90, g_rcFooter.top, CLIENT_W - 14, g_rcFooter.bottom },
                   g_hFoot, g_pal.footVer, 0, DT_RIGHT);
 }
 
 static void PaintStatusBar(HDC dc)
 {
-    wchar_t L[160], R[96], sp[48];
+    wchar_t L[200], R[96], sp[48];
+    unsigned __int64 lim = EngineGetSpeedLimit();
     FormatSpeedBits(EngineAggSpeed(), sp, 48);
-    _snwprintf(L, 160, L"Active: %d \x2022 Queued: %d \x2022 Done: %d",
-               EngineActiveCount(), EngineQueuedCount(), EngineDoneCount());
-    _snwprintf(R, 96, L"Speed: %s", sp);
+    _snwprintf(L, 200, L"Active %d   \x2022   Queued %d   \x2022   Done %d   \x2022   %d connections per file",
+               EngineActiveCount(), EngineQueuedCount(), EngineDoneCount(), EngineGetSegments());
+    if (lim) {
+        wchar_t ls[48];
+        FormatSizeBytes(lim, ls, 48);
+        _snwprintf(R, 96, L"%s   (limit %s/s)", sp, ls);
+    } else {
+        _snwprintf(R, 96, L"%s", sp);
+    }
     SetBkMode(dc, TRANSPARENT);
-    PaintTextMono(dc, L, g_rcStatus, g_hLbl, g_pal.txtMute, 0, DT_LEFT);
-    PaintTextMono(dc, R, g_rcStatus, g_hChip, g_pal.txtDim, 0, DT_RIGHT);
+    PaintTextMono(dc, L, g_rcStatus, g_hFont, g_pal.txtDim, 0, DT_LEFT);
+    PaintTextMono(dc, R, g_rcStatus, g_hFontBtn, g_pal.txt, 0, DT_RIGHT);
 }
 
 static void OnPaint(HWND hwnd)
@@ -1470,21 +1776,11 @@ static void OnPaint(HWND hwnd)
         HGDIOBJ ob = SelectObject(mem, bmp);
 
         FillSolid(mem, rc, g_pal.bg);
-        if (g_imgSpiral) {
-            double ang = g_tick * 0.135;
-            double dy = 16.0 * sin(g_tick * (2.0 * 3.14159265358979) / 266.7);
-            DrawBrandImage(mem, g_imgSpiral, CLIENT_W - 14, 42 + (int)dy,
-                           300, 312, ang, g_dark ? g_attrDark : g_attrLite);
-        }
-        if (g_imgOrb) {
-            double ang2 = g_tick * 0.1157;
-            double dy2 = 12.0 * sin(g_tick * (2.0 * 3.14159265358979) / 288.9);
-            DrawBrandImage(mem, g_imgOrb, 26, CLIENT_H - 44 + (int)dy2,
-                           260, 260, ang2, g_dark ? g_attrDark : g_attrLite);
-        }
         PaintHeader(mem);
         PaintChip(mem);
-        FillRound(mem, g_rcCardList, 14, g_pal.card, g_pal.border);
+        PaintSidebar(mem);
+        FillRound(mem, g_rcCardList, 12, g_pal.card, g_pal.border);
+        PaintDetail(mem);
         PaintStatusBar(mem);
         PaintFooter(mem);
 
@@ -1496,17 +1792,148 @@ static void OnPaint(HWND hwnd)
     EndPaint(hwnd, &ps);
 }
 
+static void Layout(HWND hwnd)
+{
+    RECT rc;
+    int x, i, bodyBottom;
+    HWND tb[7];
+    static const int tw[7] = { 132, 92, 126, 84, 104, 96, 104 };
+    GetClientRect(hwnd, &rc);
+    if (rc.right < 200 || rc.bottom < 200) return;
+    g_cw = rc.right; g_ch = rc.bottom;
+    g_rcHeader = (RECT){ 0, 0, g_cw, HEADER_H };
+    g_rcFooter = (RECT){ 0, g_ch - FOOTER_H, g_cw, g_ch };
+    g_rcStatus = (RECT){ 20, g_rcFooter.top - STATUS_H, g_cw - 20, g_rcFooter.top };
+    bodyBottom = g_rcStatus.top - DETAIL_H - 8;
+    g_rcDetail = (RECT){ 16, bodyBottom + 8, g_cw - 16, g_rcStatus.top - 2 };
+    g_rcSide = (RECT){ 16, BODY_Y, 16 + SIDE_W, bodyBottom };
+    g_rcCardList = (RECT){ 16 + SIDE_W + 10, BODY_Y, g_cw - 16, bodyBottom };
+    g_rcChip = (RECT){ g_cw - 160 - 300, 18, g_cw - 160, 46 };
+    SetWindowPos(g_hTheme, NULL, g_cw - 146, 17, 126, 30, SWP_NOZORDER);
+    tb[0] = g_hAdd; tb[1] = g_hStart; tb[2] = g_hStartAll; tb[3] = g_hStop;
+    tb[4] = g_hStopAll; tb[5] = g_hDel; tb[6] = g_hOpt;
+    for (x = 16, i = 0; i < 7; i++) {
+        SetWindowPos(tb[i], NULL, x, TOOL_Y, tw[i], TOOL_H, SWP_NOZORDER);
+        x += tw[i] + 8;
+    }
+    SetWindowPos(g_hList, NULL, g_rcCardList.left + 6, g_rcCardList.top + 6,
+                 g_rcCardList.right - g_rcCardList.left - 12,
+                 g_rcCardList.bottom - g_rcCardList.top - 12, SWP_NOZORDER);
+    {   /* stretch the File column so the row fills the card */
+        int w = g_rcCardList.right - g_rcCardList.left - 12 - GetSystemMetrics(SM_CXVSCROLL) - 4;
+        int other = 86 + 150 + 104 + 84 + 150;
+        ListView_SetColumnWidth(g_hList, 0, w - other > 160 ? w - other : 160);
+    }
+    InvalidateRect(hwnd, NULL, FALSE);
+}
+
+/* list header painted in the theme (the stock one stays white in dark mode) */
+static LRESULT CALLBACK HeaderSub(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR ref)
+{
+    (void)id; (void)ref;
+    if (m == WM_ERASEBKGND) return 1;
+    if (m == WM_PAINT) {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        RECT rc, ir;
+        int i, n = Header_GetItemCount(h);
+        wchar_t t[64];
+        HDITEMW it;
+        GetClientRect(h, &rc);
+        FillSolid(dc, rc, Shade(g_pal.card, g_dark ? 1.25 : 0.95));
+        FillSolid(dc, (RECT){ rc.left, rc.bottom - 1, rc.right, rc.bottom }, g_pal.border);
+        SetBkMode(dc, TRANSPARENT);
+        SelectObject(dc, g_hLbl);
+        SetTextColor(dc, g_pal.txtDim);
+        for (i = 0; i < n; i++) {
+            Header_GetItemRect(h, i, &ir);
+            ZeroMemory(&it, sizeof(it));
+            it.mask = HDI_TEXT; it.pszText = t; it.cchTextMax = 64;
+            SendMessageW(h, HDM_GETITEMW, i, (LPARAM)&it);
+            ir.left += 10;
+            DrawTextW(dc, t, -1, &ir, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            FillSolid(dc, (RECT){ ir.right - 1, ir.top + 6, ir.right, ir.bottom - 6 }, g_pal.border);
+        }
+        EndPaint(h, &ps);
+        return 0;
+    }
+    return DefSubclassProc(h, m, w, l);
+}
+
+static void StyleList(void)
+{
+    static BOOL sub = FALSE;
+    if (!sub) { SetWindowSubclass(ListView_GetHeader(g_hList), HeaderSub, 1, 0); sub = TRUE; }
+    ListView_SetBkColor(g_hList, g_pal.card);
+    ListView_SetTextBkColor(g_hList, g_pal.card);
+    ListView_SetTextColor(g_hList, g_pal.txt);
+    SetWindowTheme(g_hList, g_dark ? L"DarkMode_Explorer" : L"Explorer", NULL);
+    SetWindowTheme(ListView_GetHeader(g_hList), g_dark ? L"DarkMode_ItemsView" : L"ItemsView", NULL);
+    InvalidateRect(g_hList, NULL, TRUE);
+}
+
+/* "after the queue finishes" — one-shot, IDM style */
+static void AfterQueueDone(HWND hwnd)
+{
+    int act = SettingsGetInt(L"AfterDone", 0);
+    if (!act || EngineActiveCount() || EngineQueuedCount()) return;
+    SettingsSetInt(L"AfterDone", 0);
+    if (act == 1) DestroyWindow(hwnd);
+    else if (act == 2) ShellExecuteW(NULL, L"open", L"rundll32.exe", L"powrprof.dll,SetSuspendState 0,1,0", NULL, SW_HIDE);
+    else if (act == 3) {
+        ShellExecuteW(NULL, L"open", L"shutdown.exe", L"/s /t 60 /c \"BoltGet: downloads finished\"", NULL, SW_HIDE);
+        TrayBalloon(APP_NAMEW, L"Downloads finished - shutting down in 60 s (run 'shutdown /a' to cancel).", NIIF_WARNING);
+    }
+}
+
+/* scheduler: start everything queued/paused at HH:MM once a day */
+static void SchedulerTick(HWND hwnd)
+{
+    static int lastDay = -1;
+    wchar_t t[16];
+    SYSTEMTIME st;
+    int hh, mm;
+    SettingsGetStr(L"SchedStart", t, 16, L"");
+    if (swscanf(t, L"%d:%d", &hh, &mm) != 2) return;
+    GetLocalTime(&st);
+    if (st.wHour == hh && st.wMinute == mm && st.wDay != lastDay) {
+        lastDay = st.wDay;
+        PostMessageW(hwnd, WM_COMMAND, MAKEWPARAM(IDC_STARTALL, 0), 0);
+        TrayBalloon(APP_NAMEW, L"Scheduled start - queue running.", NIIF_INFO);
+    }
+}
+
+/* Add URL batch pattern: http://x/img[01-20].jpg -> 20 downloads */
+static int AddBatch(const wchar_t *url, const wchar_t *dir, int startNow)
+{
+    const wchar_t *lb = wcschr(url, L'['), *rb, *dash;
+    wchar_t pre[2048], post[2048], one[2048];
+    int a, b, width, i, n = 0;
+    if (!lb || !(rb = wcschr(lb, L']')) || !(dash = wcschr(lb, L'-')) || dash > rb) return 0;
+    if (swscanf(lb + 1, L"%d-%d", &a, &b) != 2 || b < a || b - a > 999) return 0;
+    width = (int)(dash - lb - 1);
+    lstrcpynW(pre, url, (int)(lb - url) + 1);
+    lstrcpynW(post, rb + 1, 2048);
+    for (i = a; i <= b; i++) {
+        _snwprintf(one, 2048, L"%s%0*d%s", pre, width, i, post);
+        EngineAdd(one, dir, L"", startNow);
+        n++;
+    }
+    return n;
+}
+
 /* progress bar inside the Progress sub-item (column 2) */
 static void PaintListRow(NMLVCUSTOMDRAW *ncd)
 {
     HWND lv = ncd->nmcd.hdr.hwndFrom;
     int item = (int)ncd->nmcd.dwItemSpec;
-    Job *j = EngineAt(item);
+    Job *j = ViewAt(item);
     RECT rc;
+    HGDIOBJ oldFont = GetCurrentObject(ncd->nmcd.hdc, OBJ_FONT);
     ListView_GetSubItemRect(lv, item, 2, LVIR_BOUNDS, &rc);
-    FillSolid(ncd->nmcd.hdc, rc, g_pal.card);
-    if (j && j->total > 0 && j->state != ST_DONE) {
-        int pct = (int)((unsigned __int64)j->got * 100 / j->total);
+    FillSolid(ncd->nmcd.hdc, rc, ListView_GetItemState(lv, item, LVIS_SELECTED) ? Shade(g_pal.cyan, g_dark ? 0.16 : 0.82) : g_pal.card);
+    if (j && j->state != ST_DONE && EngineJobPermille(j) >= 0) {
+        int pct = EngineJobPermille(j) / 10;
         RECT bar = { rc.left + 2, rc.top + 5, rc.right - 2, rc.bottom - 5 };
         int w = (bar.right - bar.left - 4) * pct / 100;
         FillRound(ncd->nmcd.hdc, bar, 6, g_pal.fieldBg, g_pal.border);
@@ -1541,20 +1968,21 @@ static void PaintListRow(NMLVCUSTOMDRAW *ncd)
         SetBkMode(ncd->nmcd.hdc, TRANSPARENT);
         SelectObject(ncd->nmcd.hdc, g_hLbl);
         SetTextColor(ncd->nmcd.hdc, g_pal.txtMute);
-        DrawTextW(ncd->nmcd.hdc, j && j->total ? L"0%" : L"--", -1, &rc,
+        DrawTextW(ncd->nmcd.hdc, L"--", -1, &rc,
                   DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
+    SelectObject(ncd->nmcd.hdc, oldFont);
 }
 
 static void AddColumns(HWND lv)
 {
     LVCOLUMNW defs[] = {
-        { LVCF_TEXT | LVCF_WIDTH, 0, 230, (LPWSTR)L"File", 0, 0, 0, 0 },
-        { LVCF_TEXT | LVCF_WIDTH, 0, 80,  (LPWSTR)L"Size", 0, 0, 0, 0 },
-        { LVCF_TEXT | LVCF_WIDTH, 0, 130, (LPWSTR)L"Progress", 0, 0, 0, 0 },
-        { LVCF_TEXT | LVCF_WIDTH, 0, 95,  (LPWSTR)L"Speed", 0, 0, 0, 0 },
-        { LVCF_TEXT | LVCF_WIDTH, 0, 83,  (LPWSTR)L"Time left", 0, 0, 0, 0 },
-        { LVCF_TEXT | LVCF_WIDTH, 0, 90,  (LPWSTR)L"Status", 0, 0, 0, 0 }
+        { LVCF_TEXT | LVCF_WIDTH, 0, 300, (LPWSTR)L"File name", 0, 0, 0, 0 },
+        { LVCF_TEXT | LVCF_WIDTH, 0, 86,  (LPWSTR)L"Size", 0, 0, 0, 0 },
+        { LVCF_TEXT | LVCF_WIDTH, 0, 150, (LPWSTR)L"Progress", 0, 0, 0, 0 },
+        { LVCF_TEXT | LVCF_WIDTH, 0, 104, (LPWSTR)L"Speed", 0, 0, 0, 0 },
+        { LVCF_TEXT | LVCF_WIDTH, 0, 84,  (LPWSTR)L"Time left", 0, 0, 0, 0 },
+        { LVCF_TEXT | LVCF_WIDTH, 0, 150, (LPWSTR)L"Status", 0, 0, 0, 0 }
     };
     int i;
     for (i = 0; i < 6; i++) {
@@ -1573,11 +2001,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_CREATE: {
         HINSTANCE h = ((LPCREATESTRUCTW)lp)->hInstance;
 
-        g_rcCardList.left = 24; g_rcCardList.top = 210; g_rcCardList.right = 756; g_rcCardList.bottom = 548;
-        g_rcChip.left = 170; g_rcChip.top = 120; g_rcChip.right = 610; g_rcChip.bottom = 146;
-        g_rcStatus.left = 24; g_rcStatus.top = 556; g_rcStatus.right = 756; g_rcStatus.bottom = 584;
-        g_rcFooter.left = 0; g_rcFooter.top = CLIENT_H - FOOTER_H;
-        g_rcFooter.right = CLIENT_W; g_rcFooter.bottom = CLIENT_H;
+        /* geometry is computed in Layout() on every WM_SIZE */
 
         g_hFont    = CreateFontW(-15, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
                                  OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
@@ -1611,7 +2035,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_hStart    = CreateWindowW(BTN_CLASSW, L"Start",
                         WS_CHILD | WS_VISIBLE | WS_TABSTOP,
                         182, 158, 92, 40, hwnd, (HMENU)IDC_START, h, (LPVOID)(INT_PTR)BSTYLE_GHOST);
-        g_hStartAll = CreateWindowW(BTN_CLASSW, L"Start all",
+        g_hStartAll = CreateWindowW(BTN_CLASSW, L"Resume all",
                         WS_CHILD | WS_VISIBLE | WS_TABSTOP,
                         282, 158, 92, 40, hwnd, (HMENU)IDC_STARTALL, h, (LPVOID)(INT_PTR)BSTYLE_GHOST);
         g_hStop     = CreateWindowW(BTN_CLASSW, L"Stop",
@@ -1652,7 +2076,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             L"doc docx xls xlsx ppt pptx dmg pkg deb rpm tar gz tgz bz2 xz");
 
         SetTimer(hwnd, 1, 500, NULL);   /* engine tick: speeds + queue + status */
-        SetTimer(hwnd, 2, 45,  NULL);   /* brand animation                      */
+        StyleList();
+        Layout(hwnd);
 
         TrayAdd();
         AddClipboardFormatListener(hwnd);
@@ -1662,15 +2087,51 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (wp == 1) {
             EngineTick();
             RefreshList(1);
-            InvalidateRect(hwnd, &g_rcChip, FALSE);
-            InvalidateRect(hwnd, &g_rcStatus, FALSE);
-        } else if (wp == 2) {
-            g_tick++;
-            g_phase += 0.045;
-            if (!IsIconic(hwnd))
-                InvalidateRect(hwnd, NULL, FALSE);
+            if (!IsIconic(hwnd)) {
+                InvalidateRect(hwnd, &g_rcChip, FALSE);
+                InvalidateRect(hwnd, &g_rcStatus, FALSE);
+                InvalidateRect(hwnd, &g_rcDetail, FALSE);
+                InvalidateRect(hwnd, &g_rcSide, FALSE);
+            }
+            SchedulerTick(hwnd);
         }
         return 0;
+    case WM_SIZE:
+        if (wp != SIZE_MINIMIZED) Layout(hwnd);
+        return 0;
+    case WM_GETMINMAXINFO: {
+        MINMAXINFO *mi = (MINMAXINFO *)lp;
+        RECT r = { 0, 0, MIN_W, MIN_H };
+        AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
+        mi->ptMinTrackSize.x = r.right - r.left;
+        mi->ptMinTrackSize.y = r.bottom - r.top;
+        return 0;
+    }
+    case WM_LBUTTONDOWN: {
+        POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
+        if (PtInRect(&g_rcSide, pt)) {
+            int c = SideHit(pt.y);
+            if (c >= 0 && c != g_cat) {
+                g_cat = c;
+                ListView_SetItemState(g_hList, -1, 0, LVIS_SELECTED);
+                RefreshList(1);
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+        }
+        return 0;
+    }
+    case WM_APP_HELPER: {
+        wchar_t *m = (wchar_t *)lp;
+        TrayBalloon(APP_NAMEW, m ? m : L"", wp ? NIIF_ERROR : NIIF_INFO);
+        if (g_hOptDlg) {
+            lstrcpynW(g_optMsg, m ? m : L"", 400);
+            if (g_oHelp) SetWindowTextW(g_oHelp, ToolHelperAvailable() ? L"Video helper: installed - update" : L"Install video helper");
+            if (g_oHelp) EnableWindow(g_oHelp, TRUE);
+            InvalidateRect(g_hOptDlg, NULL, FALSE);
+        }
+        if (m) HeapFree(GetProcessHeap(), 0, m);
+        return 0;
+    }
     case WM_APP_BRIDGE: {
         BridgeAdd *ba = (BridgeAdd *)lp;
         if (ba) {
@@ -1681,8 +2142,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 lstrcpynW(nm, ba->name, 160);
                 SanitizeFilenameW(nm, 160);
             }
-            EngineAddWithContext(ba->url, dir, nm, ba->referrer, ba->cookie,
-                                 ba->size, TRUE);
+            EngineAddKind(ba->url, dir, nm, ba->referrer, ba->cookie,
+                          ba->size, ba->page ? JOB_TOOL : -1, TRUE);
             EngineTick();
             RefreshList(1);
             InvalidateRect(hwnd, &g_rcChip, FALSE);
@@ -1701,12 +2162,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (j->state == ST_DONE) {
                 wchar_t msg2[300];
                 _snwprintf(msg2, 300, L"Download complete: %s", JobDisplayName(j));
-                TrayBalloon(L"GrabStorm", msg2, NIIF_INFO);
+                TrayBalloon(APP_NAMEW, msg2, NIIF_INFO);
+                AfterQueueDone(hwnd);
             } else if (j->state == ST_ERROR) {
                 wchar_t msg2[300];
                 _snwprintf(msg2, 300, L"%s — %s", JobDisplayName(j),
                            j->err[0] ? j->err : L"failed");
-                TrayBalloon(L"GrabStorm", msg2, NIIF_ERROR);
+                TrayBalloon(APP_NAMEW, msg2, NIIF_ERROR);
             }
         }
         return 0;
@@ -1716,9 +2178,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             POINT pt;
             HMENU menu = CreatePopupMenu();
             GetCursorPos(&pt);
-            AppendMenuW(menu, MF_STRING, MNU_SHOW, L"Show GrabStorm");
+            AppendMenuW(menu, MF_STRING, MNU_SHOW, L"Show BoltGet");
             AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
-            AppendMenuW(menu, MF_STRING, MNU_STARTALL, L"Start all");
+            AppendMenuW(menu, MF_STRING, MNU_STARTALL, L"Resume all");
             AppendMenuW(menu, MF_STRING, MNU_STOPALL, L"Stop all");
             AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
             AppendMenuW(menu, MF_STRING, MNU_EXIT, L"Exit");
@@ -1798,9 +2260,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_NOTIFY: {
         NMHDR *nm = (NMHDR *)lp;
         if (nm->idFrom != IDC_LIST) break;
-        if (nm->code == LVN_GETDISPINFO) {
+        if (nm->code == LVN_GETDISPINFOW) {
             NMLVDISPINFOW *di = (NMLVDISPINFOW *)lp;
-            Job *j = EngineAt((int)di->item.iItem);
+            Job *j = ViewAt((int)di->item.iItem);
             if (j && (di->item.mask & LVIF_TEXT)) {
                 wchar_t tmp[128];
                 tmp[0] = 0;
@@ -1842,6 +2304,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 ncd->clrTextBk = g_pal.card;
                 if (ncd->nmcd.uItemState & CDIS_SELECTED)
                     ncd->clrTextBk = Shade(g_pal.cyan, g_dark ? 0.16 : 0.82);
+                ncd->nmcd.uItemState &= ~(CDIS_SELECTED | CDIS_FOCUS);
                 return CDRF_NOTIFYSUBITEMDRAW;
             }
             if ((ncd->nmcd.dwDrawStage & CDDS_ITEMPREPAINT) &&
@@ -1852,8 +2315,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 }
                 ncd->clrText = g_pal.txt;
                 ncd->clrTextBk = g_pal.card;
-                if (ncd->nmcd.uItemState & CDIS_SELECTED)
+                if (ListView_GetItemState(g_hList, (int)ncd->nmcd.dwItemSpec, LVIS_SELECTED))
                     ncd->clrTextBk = Shade(g_pal.cyan, g_dark ? 0.16 : 0.82);
+                ncd->nmcd.uItemState &= ~(CDIS_SELECTED | CDIS_FOCUS);
                 return CDRF_DODEFAULT;
             }
             return CDRF_DODEFAULT;
@@ -1876,6 +2340,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 TrackPopupMenu(menu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, NULL);
                 DestroyMenu(menu);
             }
+            return 0;
+        }
+        if (nm->code == LVN_ITEMCHANGED) {
+            InvalidateRect(hwnd, &g_rcDetail, FALSE);
             return 0;
         }
         if (nm->code == NM_DBLCLK) {
@@ -1912,7 +2380,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         RemoveClipboardFormatListener(hwnd);
         Shell_NotifyIconW(NIM_DELETE, &g_nid);
         KillTimer(hwnd, 1);
-        KillTimer(hwnd, 2);
         BridgeStop();
         EngineShutdown();
         for (j = EngineFirst(); j; j = j->next) {
@@ -1965,15 +2432,15 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR cmdLine, int nShow)
     g_hInst = hInst;
 
     arg = CommandLineToArgvW(GetCommandLineW(), &na);
-    if (arg && na > 1 && arg[1] && _wcsnicmp(arg[1], L"grabstorm://", 12) == 0) {
+    if (arg && na > 1 && arg[1] && (_wcsnicmp(arg[1], PROTO_W, 10) == 0 || _wcsnicmp(arg[1], PROTO_OLD_W, 12) == 0)) {
         g_pendingProto = (wchar_t *)HeapAlloc(GetProcessHeap(), 0,
                         (wcslen(arg[1]) + 1) * sizeof(WCHAR));
         if (g_pendingProto) lstrcpyW(g_pendingProto, arg[1]);
     }
     if (arg) LocalFree(arg);
 
-    /* single instance: forward a grabstorm:// link to the running copy */
-    mtx = CreateMutexW(NULL, TRUE, L"3SVerse_GrabStorm_SingleInstance");
+    /* single instance: forward a boltget:// link to the running copy */
+    mtx = CreateMutexW(NULL, TRUE, L"3SVerse_BoltGet_SingleInstance");
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
         if (g_pendingProto) {
             HWND o = FindWindowW(APP_CLASSW, NULL);
@@ -2010,6 +2477,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR cmdLine, int nShow)
         g_attrLite  = MakeAlphaAttr(0.25);
     }
 
+    MigrateLegacyData();
     LoadTheme();
     ApplyPalette();
     RebuildBrushes();
@@ -2049,10 +2517,10 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR cmdLine, int nShow)
     RegisterClassW(&wc);
 
     wr.left = 0; wr.top = 0; wr.right = CLIENT_W; wr.bottom = CLIENT_H;
-    AdjustWindowRect(&wr, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
+    AdjustWindowRect(&wr, WS_OVERLAPPEDWINDOW, FALSE);
 
     g_hMain = CreateWindowW(APP_CLASSW, APP_TITLEW,
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
+        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         CW_USEDEFAULT, CW_USEDEFAULT,
         wr.right - wr.left, wr.bottom - wr.top, NULL, NULL, hInst, NULL);
     if (!g_hMain) return 1;

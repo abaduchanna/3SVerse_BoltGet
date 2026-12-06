@@ -1,272 +1,260 @@
-/* GrabStorm Integration — background worker (MV3 service worker / FF MV2 script)
+/* BoltGet Downloader — browser extension background worker
+ * (MV3 service worker in Chromium, background script in Firefox)
  *
- * Routes downloads into the GrabStorm desktop app:
- *   1. Silent bridge capture — probes the app's loopback HTTP bridge
- *      (GET /status/204+grabstorm) and POSTs captures to /add with a token.
- *   2. Download takeover — browser download events for capturable file types
- *      are cancelled and re-routed into GrabStorm (accelerated, resumable).
- *   3. Media sniffing — media/object requests are recorded as candidates so
- *      the in-page panel and the context menu can offer them.
- *   4. Fallback — grabstorm:// protocol hand-off when the app is not running.
+ *  - Bridge: talks to the desktop app on 127.0.0.1 (token-paired).
+ *  - Takeover: browser downloads of file types worth accelerating are
+ *    cancelled and handed to BoltGet (32 connections, resume, queue).
+ *  - Detection: every response is classified by URL and Content-Type, so
+ *    streams (HLS .m3u8, DASH .mpd) and progressive media are found even
+ *    when the page hides them behind blob: players or disables downloads.
+ *  - Page mode: "grab this page's video" sends the page URL; the app's
+ *    video helper resolves it (sites without a download button).
+ *  - Fallback: boltget:// protocol when the app is not answering.
+ *
+ * MIT License — (c) 2026 Abad Umair Channa / 3S Verse
  */
 'use strict';
 
+const api = typeof browser !== 'undefined' ? browser : chrome;
+
 const DEF = {
-  autoCapture: true,   // intercept browser downloads of capturable types
-  videoPanel: true,    // in-page panel on video players
-  captureAll: false,   // intercept every download, not just known types
+  autoCapture: true,  // take over browser downloads of known types
+  videoPanel: true,   // hover button on page videos
+  captureAll: false,  // take over every download
   port: 14599,
   token: ''
 };
-
 let SET = { ...DEF };
 let online = false;
 let lastProbe = 0;
 
-/* file types GrabStorm intercepts by default (accelerators pay off here) */
-const CAPTURE_EXTS = 'exe msi msix zip rar 7z cab tar gz tgz bz2 xz iso img bin apk ' +
-  'mp4 mkv avi mov wmv flv webm m4v ts m2ts mp3 flac wav ogg m4a aac ' +
-  'pdf doc docx xls xlsx ppt pptx epub dmg pkg deb rpm jar';
+const CAPTURE_EXTS = new Set(('exe msi msix appx zip rar 7z cab tar gz tgz bz2 xz zst iso img bin apk ' +
+  'mp4 mkv avi mov wmv flv webm m4v m2ts mp3 flac wav ogg m4a aac opus ' +
+  'pdf doc docx xls xlsx ppt pptx epub dmg pkg deb rpm jar').split(' '));
 
-chrome.storage.sync.get(DEF, (s) => { SET = { ...DEF, ...s }; probe(true); });
-chrome.storage.onChanged.addListener((ch, area) => {
+api.storage.sync.get(DEF, (s) => { SET = { ...DEF, ...s }; probe(true); });
+api.storage.onChanged.addListener((ch, area) => {
   if (area !== 'sync') return;
   for (const k of Object.keys(DEF)) if (ch[k]) SET[k] = ch[k].newValue;
   probe(true);
 });
 
 /* ------------------------------------------------------------------ */
-/* bridge transport                                                    */
+/* bridge                                                              */
 /* ------------------------------------------------------------------ */
-function bridgeBase() {
-  return `http://127.0.0.1:${SET.port || DEF.port}`;
-}
+const base = () => `http://127.0.0.1:${SET.port || DEF.port}`;
 
 async function probe(force) {
   const now = Date.now();
-  if (!force && now - lastProbe < 20000) return online;
+  if (!force && now - lastProbe < 15000) return online;
   lastProbe = now;
+  for (const p of ['/status/204+boltget', '/status/204+grabstorm']) {
+    try {
+      const r = await fetch(base() + p, { cache: 'no-store', signal: AbortSignal.timeout(2000) });
+      if (r.status === 204 || r.status === 200) { online = true; return true; }
+    } catch (e) { /* app not running */ }
+  }
+  online = false;
+  return false;
+}
+
+async function pairToken() {
   try {
-    const r = await fetch(`${bridgeBase()}/status/204+grabstorm`, {
-      method: 'GET', cache: 'no-store', signal: AbortSignal.timeout(2500)
-    });
-    online = (r.status === 204 || r.status === 200);
-  } catch (e) { online = false; }
-  return online;
+    const r = await fetch(base() + '/token', { cache: 'no-store', signal: AbortSignal.timeout(2500) });
+    if (!r.ok) return false;
+    const j = await r.json();
+    if (j && j.token) { SET.token = j.token; api.storage.sync.set({ token: j.token }); return true; }
+  } catch (e) { /* not paired */ }
+  return false;
+}
+
+async function cookieHeader(url) {
+  try {
+    const list = await api.cookies.getAll({ url });
+    return list.map((c) => `${c.name}=${c.value}`).join('; ');
+  } catch (e) { return ''; }
 }
 
 async function bridgeAdd(url, meta) {
   if (!(await probe(false))) return false;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    if (!SET.token && !(await acquireBridgeToken())) return false;
+  if (!SET.token) await pairToken();
+  const body = JSON.stringify({
+    url, referrer: meta.referrer || '', name: meta.name || '',
+    size: meta.size || 0, mode: meta.mode || '', cookie: await cookieHeader(url)
+  });
+  for (let i = 0; i < 2; i++) {
     try {
-    const body = JSON.stringify({
-      url,
-      referrer: meta.referrer || '',
-      name: meta.name || '',
-      cookie: meta.cookie || '',
-      size: meta.size || 0
-    });
-    const r = await fetch(`${bridgeBase()}/add`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-GrabStorm-Token': SET.token || ''
-      },
-      body, cache: 'no-store', signal: AbortSignal.timeout(5000)
-    });
-      if (r.ok) { setBadge(''); return true; }
-      if (r.status === 403 && attempt === 0) {
-        SET.token = '';
-        continue;
-      }
-      if (r.status === 403) setBadge('!');
+      const r = await fetch(base() + '/add', {
+        method: 'POST', cache: 'no-store', body, signal: AbortSignal.timeout(5000),
+        headers: { 'Content-Type': 'application/json', 'X-BoltGet-Token': SET.token || '' }
+      });
+      if (r.ok) return true;
+      if (r.status === 403 && i === 0 && (await pairToken())) continue;
       return false;
-    } catch (e) { return false; }
+    } catch (e) { online = false; return false; }
   }
   return false;
 }
 
-async function acquireBridgeToken() {
-  try {
-    const r = await fetch(`${bridgeBase()}/token`, {
-      method: 'GET', cache: 'no-store', signal: AbortSignal.timeout(2500)
-    });
-    if (!r.ok) return false;
-    const data = await r.json();
-    if (!data || typeof data.token !== 'string' || data.token.length < 16) return false;
-    SET.token = data.token;
-    return true;
-  } catch (e) { return false; }
+function protocolHandOff(url, meta) {
+  const q = `boltget://add?u=${encodeURIComponent(url)}&r=${encodeURIComponent(meta.referrer || '')}`;
+  api.tabs.create({ url: q, active: false }).then((t) => setTimeout(() => api.tabs.remove(t.id).catch(() => {}), 4000))
+    .catch(() => {});
 }
 
-function protoFallback(u, ref) {
-  const url = 'grabstorm://add?u=' + encodeURIComponent(u) +
-              '&r=' + encodeURIComponent(ref || '');
-  chrome.tabs.create({ url });
-}
-
-async function capture(url, meta, tab) {
-  if (!url) return;
-  const ok = await bridgeAdd(url, meta || {});
-  if (ok) return;
-  if (tab && tab.id != null) {
-    try {
-      await chrome.tabs.sendMessage(tab.id, { type: 'gs-proto',
-        url: 'grabstorm://add?u=' + encodeURIComponent(url) +
-             '&r=' + encodeURIComponent((meta && meta.referrer) || '') });
-      return;
-    } catch (e) { /* fall through */ }
-  }
-  protoFallback(url, (meta && meta.referrer) || '');
-}
-
-function setBadge(txt, color) {
-  if (!chrome.action) return;
-  chrome.action.setBadgeText({ text: txt || '' });
-  if (color) chrome.action.setBadgeBackgroundColor({ color });
-}
-
-function extOf(u) {
-  try {
-    const p = new URL(u).pathname;
-    const m = p.match(/\.([a-z0-9]{2,5})$/i);
-    return m ? m[1].toLowerCase() : '';
-  } catch (e) { return ''; }
-}
-
-function isCapturable(u) {
-  if (SET.captureAll) return true;
-  const e = extOf(u);
-  if (!e) return false;
-  return (' ' + CAPTURE_EXTS + ' ').includes(' ' + e + ' ');
+async function send(url, meta) {
+  if (!/^https?:/i.test(url)) return false;
+  if (await bridgeAdd(url, meta)) return true;
+  protocolHandOff(url, meta);
+  return false;
 }
 
 /* ------------------------------------------------------------------ */
 /* download takeover                                                   */
 /* ------------------------------------------------------------------ */
-if (chrome.downloads && chrome.downloads.onCreated) {
-  chrome.downloads.onCreated.addListener(async (item) => {
-    if (!SET.autoCapture) return;
-    if (!item || !item.url || item.url.startsWith('grabstorm://')) return;
-    if (!/^https?:/i.test(item.url)) return;
-    if (!isCapturable(item.finalUrl || item.url)) return;
-    if (!(await probe(false))) return;
-    let cookies = '';
-    try {
-      if (chrome.cookies) {
-        const jar = await chrome.cookies.getAll({ url: item.finalUrl || item.url });
-        cookies = jar.map(c => c.name + '=' + c.value).join('; ');
-      }
-    } catch (e) { /* optional */ }
-    /* Hand off first.  Never cancel the browser download unless the desktop
-       bridge accepted it; this prevents lost downloads on token mismatch. */
-    const handedOff = await bridgeAdd(item.finalUrl || item.url, {
-      referrer: item.referrer || '',
-      name: item.filename ? item.filename.split(/[\\/]/).pop() : '',
-      cookie: cookies,
-      size: item.totalBytes > 0 ? item.totalBytes : 0
-    });
-    if (!handedOff) return;
-    chrome.downloads.cancel(item.id, () => {
-      if (chrome.runtime.lastError) return;
-      chrome.downloads.erase({ id: item.id }, () => void chrome.runtime.lastError);
-    });
-  });
-}
+const extOf = (u) => {
+  try { const p = new URL(u).pathname; const m = /\.([a-z0-9]{1,6})$/i.exec(p); return m ? m[1].toLowerCase() : ''; }
+  catch (e) { return ''; }
+};
+const handedOver = new Set();
+
+api.downloads.onCreated.addListener(async (d) => {
+  const url = d.finalUrl || d.url;
+  if (!SET.autoCapture || !/^https?:/i.test(url) || handedOver.has(url)) return;
+  const fname = (d.filename || '').split(/[\\/]/).pop();
+  const ext = extOf(url) || (/\.([a-z0-9]{1,6})$/i.exec(fname) || [])[1] || '';
+  if (!SET.captureAll && !CAPTURE_EXTS.has(ext.toLowerCase())) return;
+  if (!(await probe(false))) return;              // app closed: let the browser have it
+  try { await api.downloads.cancel(d.id); await api.downloads.erase({ id: d.id }); } catch (e) { return; }
+  handedOver.add(url);
+  setTimeout(() => handedOver.delete(url), 30000);
+  bridgeAdd(url, { referrer: d.referrer || '', name: fname, size: d.totalBytes > 0 ? d.totalBytes : 0 });
+});
 
 /* ------------------------------------------------------------------ */
-/* media sniffing (webRequest candidates per tab)                      */
+/* media detection                                                     */
 /* ------------------------------------------------------------------ */
-const tabMedia = new Map();  /* tabId -> [{url,size,mime}] */
+const tabMedia = new Map();    // tabId -> [{url, kind, size, type, t}]
 
-function rememberMedia(tabId, url, size, mime) {
-  if (!tabId || tabId < 0) return;
-  if (!/^https?:/i.test(url)) return;
-  const isMedia = /\.(mp4|m4v|mkv|webm|mov|avi|flv|ts|m2ts|mp3|m4a|flac|aac|ogg|wav)(\?|$)/i.test(url)
-    || /^video\//i.test(mime || '') || /^audio\//i.test(mime || '');
-  if (!isMedia) return;
-  if (!tabMedia.has(tabId)) tabMedia.set(tabId, []);
-  const list = tabMedia.get(tabId);
-  if (list.some(x => x.url === url)) return;
-  list.unshift({ url, size: size || 0, mime: mime || '' });
-  if (list.length > 8) list.pop();
-  setBadge(String(list.length), '#6ee7ef');
+function classify(url, ctype) {
+  const ext = extOf(url);
+  ctype = (ctype || '').toLowerCase();
+  if (ext === 'm3u8' || ctype.includes('mpegurl')) return 'HLS';
+  if (ext === 'mpd' || ctype.includes('dash+xml')) return 'DASH';
+  if (ext === 'ts' || ext === 'm4s' || ctype.includes('mp2t') || ctype.includes('iso.segment')) return '';   // stream pieces
+  if (ctype.startsWith('video/') || ['mp4', 'webm', 'mkv', 'mov', 'flv', 'm4v', 'avi'].includes(ext)) return 'VIDEO';
+  if (ctype.startsWith('audio/') || ['mp3', 'm4a', 'aac', 'ogg', 'opus', 'flac', 'wav'].includes(ext)) return 'AUDIO';
+  return '';
 }
 
-if (chrome.webRequest && chrome.webRequest.onHeadersReceived) {
-  const filter = { urls: ['<all_urls>'], types: ['media', 'object', 'xmlhttprequest'] };
-  chrome.webRequest.onHeadersReceived.addListener((det) => {
-    let mime = '', size = 0;
-    for (const h of (det.responseHeaders || [])) {
-      const n = h.name.toLowerCase();
-      if (n === 'content-type') mime = h.value;
-      if (n === 'content-length') size = parseInt(h.value, 10) || 0;
-    }
-    if (det.statusCode >= 200 && det.statusCode < 300) {
-      rememberMedia(det.tabId, det.url, size, mime);
-    }
-  }, filter, ['responseHeaders']);
-  chrome.tabs.onRemoved.addListener((tabId) => tabMedia.delete(tabId));
-  chrome.tabs.onUpdated.addListener((tabId, info) => {
-    if (info.status === 'loading' && info.url) { tabMedia.delete(tabId); setBadge(''); }
-  });
+function header(hs, name) {
+  const h = (hs || []).find((x) => x.name.toLowerCase() === name);
+  return h ? h.value : '';
 }
+
+function remember(tabId, item) {
+  if (tabId < 0) return;
+  const list = tabMedia.get(tabId) || [];
+  // byte-range requests of one file share a URL minus range params
+  const key = item.url.replace(/([?&])(range|bytes|rn|rbuf)=[^&]*/gi, '$1');
+  const old = list.find((x) => x.key === key);
+  if (old) { if (item.size > old.size) old.size = item.size; return; }
+  item.key = key;
+  list.unshift(item);
+  if (list.length > 40) list.length = 40;
+  tabMedia.set(tabId, list);
+  badge(tabId);
+}
+
+function badge(tabId) {
+  const n = (tabMedia.get(tabId) || []).length;
+  const action = api.action || api.browserAction;
+  action.setBadgeBackgroundColor({ tabId, color: '#7c3aed' }).catch(() => {});
+  action.setBadgeText({ tabId, text: n ? String(n) : '' }).catch(() => {});
+}
+
+api.webRequest.onHeadersReceived.addListener((d) => {
+  if (d.statusCode >= 400 || d.tabId < 0) return;
+  const ctype = header(d.responseHeaders, 'content-type');
+  const kind = classify(d.url, ctype);
+  if (!kind) return;
+  let size = parseInt(header(d.responseHeaders, 'content-length'), 10) || 0;
+  const cr = /\/(\d+)\s*$/.exec(header(d.responseHeaders, 'content-range'));
+  if (cr) size = parseInt(cr[1], 10);
+  if ((kind === 'VIDEO' || kind === 'AUDIO') && size && size < 300 * 1024) return;   // previews, beacons
+  remember(d.tabId, { url: d.url, kind, size, type: ctype.split(';')[0], t: Date.now() });
+}, { urls: ['<all_urls>'] }, ['responseHeaders']);
+
+api.tabs.onUpdated.addListener((id, info) => {
+  if (info.status === 'loading' && info.url) { tabMedia.delete(id); badge(id); }
+});
+api.tabs.onRemoved.addListener((id) => tabMedia.delete(id));
 
 /* ------------------------------------------------------------------ */
 /* context menus                                                       */
 /* ------------------------------------------------------------------ */
-chrome.runtime.onInstalled.addListener(() => {
-  if (chrome.contextMenus && chrome.contextMenus.removeAll) {
-    chrome.contextMenus.removeAll(() => {
-      chrome.contextMenus.create({ id: 'gs-dl-link', title: 'Download with GrabStorm', contexts: ['link'] });
-      chrome.contextMenus.create({ id: 'gs-dl-media', title: 'Download media with GrabStorm', contexts: ['video', 'audio'] });
-      chrome.contextMenus.create({ id: 'gs-sep', type: 'separator', contexts: ['video', 'audio', 'link'] });
-      chrome.contextMenus.create({ id: 'gs-capture-on', title: 'Auto-capture: on', type: 'radio', checked: true, contexts: ['action'] });
-      chrome.contextMenus.create({ id: 'gs-capture-off', title: 'Auto-capture: off', type: 'radio', checked: false, contexts: ['action'] });
-    });
-  }
-  probe(true);
-});
-
-if (chrome.contextMenus && chrome.contextMenus.onClicked) {
-  chrome.contextMenus.onClicked.addListener((info, tab) => {
-    if (info.menuItemId === 'gs-capture-on' || info.menuItemId === 'gs-capture-off') {
-      const on = info.menuItemId === 'gs-capture-on';
-      chrome.storage.sync.set({ autoCapture: on });
-      return;
-    }
-    let url = info.linkUrl || info.srcUrl || info.pageUrl;
-    /* media context click: prefer a sniffed candidate from this tab */
-    if (info.menuItemId === 'gs-dl-media' && tab && tabMedia.get(tab.id)) {
-      const list = tabMedia.get(tab.id);
-      if (list.length && (!info.srcUrl || list[0].url !== info.srcUrl)) {
-        url = list[0].url;
-      }
-    }
-    if (!url) return;
-    capture(url, { referrer: info.pageUrl || (tab && tab.url) || '' }, tab);
+function menus() {
+  api.contextMenus.removeAll(() => {
+    const m = (o) => api.contextMenus.create(o, () => void api.runtime.lastError);
+    m({ id: 'bg-link', title: 'Download with BoltGet', contexts: ['link'] });
+    m({ id: 'bg-media', title: 'Download this video with BoltGet', contexts: ['video', 'audio'] });
+    m({ id: 'bg-page', title: "Grab this page's video (BoltGet)", contexts: ['page', 'video', 'frame'] });
+    m({ id: 'bg-sel', title: 'Download selected links with BoltGet', contexts: ['selection'] });
+    m({ id: 'bg-all', title: 'Download all links with BoltGet', contexts: ['page'] });
   });
 }
+api.runtime.onInstalled.addListener(menus);
+api.runtime.onStartup && api.runtime.onStartup.addListener(menus);
+
+async function linksFromTab(tab, selected) {
+  try {
+    const r = await api.tabs.sendMessage(tab.id, { type: 'bg-links', selected });
+    return (r && r.links) || [];
+  } catch (e) { return []; }
+}
+
+api.contextMenus.onClicked.addListener(async (info, tab) => {
+  const ref = info.pageUrl || (tab && tab.url) || '';
+  switch (info.menuItemId) {
+  case 'bg-link': send(info.linkUrl, { referrer: ref }); break;
+  case 'bg-media': {
+    let url = info.srcUrl;
+    if (!url || !/^https?:/i.test(url)) {           // blob: player — use the sniffed stream
+      const list = (tab && tabMedia.get(tab.id)) || [];
+      url = list.length ? list[0].url : '';
+    }
+    if (url) send(url, { referrer: ref }); else send(info.frameUrl || ref, { referrer: ref, mode: 'page' });
+    break;
+  }
+  case 'bg-page': send(info.frameUrl || ref, { referrer: ref, mode: 'page' }); break;
+  case 'bg-sel':
+  case 'bg-all': {
+    const links = await linksFromTab(tab, info.menuItemId === 'bg-sel');
+    const want = info.menuItemId === 'bg-sel' ? links : links.filter((u) => CAPTURE_EXTS.has(extOf(u)));
+    for (const u of [...new Set(want)].slice(0, 500)) await bridgeAdd(u, { referrer: ref });
+    break;
+  }
+  }
+});
 
 /* ------------------------------------------------------------------ */
-/* content-script messaging                                            */
+/* messages from the page button and the popup                         */
 /* ------------------------------------------------------------------ */
-chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+api.runtime.onMessage.addListener((msg, sender, reply) => {
   if (!msg) return false;
-  if (msg.type === 'gs-launch' && msg.url) {
-    capture(msg.url, { referrer: msg.referrer || '', size: msg.size || 0 }, sender.tab);
-    sendResponse({ ok: true });
+  const tabId = msg.tabId || (sender.tab && sender.tab.id);
+  if (msg.type === 'bg-send') {
+    send(msg.url, { referrer: msg.referrer || '', size: msg.size || 0, mode: msg.mode || '', name: msg.name || '' })
+      .then((ok) => reply({ ok }));
+    return true;
+  }
+  if (msg.type === 'bg-media') {
+    reply({ list: tabMedia.get(tabId) || [], panel: SET.videoPanel });
     return false;
   }
-  if (msg.type === 'gs-media-list') {
-    const list = (sender.tab && tabMedia.get(sender.tab.id)) || [];
-    sendResponse({ list, panel: SET.videoPanel });
-    return false;
-  }
-  if (msg.type === 'gs-settings') {
-    sendResponse({ panel: SET.videoPanel, auto: SET.autoCapture });
-    return false;
+  if (msg.type === 'bg-status') {
+    probe(true).then((on) => reply({ online: on, auto: SET.autoCapture, panel: SET.videoPanel }));
+    return true;
   }
   return false;
 });

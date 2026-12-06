@@ -1,4 +1,4 @@
-/* GrabStorm — util.c — settings, formatting, helpers
+/* BoltGet Downloader — util.c — settings, formatting, helpers
  * MIT License — (c) 2026 Abad Umair Channa / 3S Verse
  */
 #define WIN32_LEAN_AND_MEAN
@@ -239,4 +239,32 @@ BOOL ExtInListW(const wchar_t *url, const wchar_t *list)
         }
     }
     return FALSE;
+}
+
+/* ---------------- one-time migration from the GrabStorm name ---------------- */
+void MigrateLegacyData(void)
+{
+    HKEY k;
+    wchar_t base[MAX_PATH], oldq[MAX_PATH], newd[MAX_PATH], newq[MAX_PATH];
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, SETTINGS_KEY, 0, KEY_READ, &k) == ERROR_SUCCESS) {
+        RegCloseKey(k);
+        return;                                   /* already on the new name */
+    }
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, SETTINGS_KEY_OLD, 0, KEY_READ, &k) == ERROR_SUCCESS) {
+        HKEY nk;
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, SETTINGS_KEY, 0, NULL, 0, KEY_ALL_ACCESS,
+                            NULL, &nk, NULL) == ERROR_SUCCESS) {
+            RegCopyTreeW(k, NULL, nk);
+            RegCloseKey(nk);
+        }
+        RegCloseKey(k);
+    }
+    if (!GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH)) return;
+    _snwprintf(oldq, MAX_PATH, L"%s\\%s\\queue.dat", base, APP_DATA_DIR_OLD);
+    _snwprintf(newd, MAX_PATH, L"%s\\3SVerse", base);
+    CreateDirectoryW(newd, NULL);
+    _snwprintf(newd, MAX_PATH, L"%s\\%s", base, APP_DATA_DIR);
+    CreateDirectoryW(newd, NULL);
+    _snwprintf(newq, MAX_PATH, L"%s\\queue.dat", newd);
+    CopyFileW(oldq, newq, TRUE);                  /* never overwrite a newer queue */
 }

@@ -1,4 +1,4 @@
-/* GrabStorm — 3SVerse download accelerator for Windows
+/* BoltGet Downloader — 3SVerse download accelerator for Windows
  * bridge.h — loopback HTTP bridge for the browser extension.
  * MIT License — (c) 2026 Abad Umair Channa / 3S Verse
  */
@@ -18,6 +18,7 @@ typedef struct BridgeAdd {
     wchar_t name[160];
     wchar_t cookie[1024];
     unsigned __int64 size;   /* 0 = unknown */
+    int page;                /* 1 = "grab the video on this page" (helper) */
 } BridgeAdd;
 
 /* Start the loopback listener thread (no-op if BridgeOn=0). Reads

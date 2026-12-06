@@ -1,4 +1,4 @@
-/* GrabStorm — engine.c — multi-segment HTTP(S) download engine (WinHTTP)
+/* BoltGet Downloader — engine.c — multi-segment HTTP(S) download engine (WinHTTP)
  * Dynamic file segmentation (a finished connection steals the tail of the
  * largest remaining segment, the classic download-manager technique),
  * .gstmeta resume, retry with backoff, queue with max-active scheduling.
@@ -11,6 +11,8 @@
 #include <string.h>
 #include <stdlib.h>
 #include <wchar.h>
+#include <stddef.h>
+#include <shellapi.h>
 #include "engine.h"
 #include "util.h"
 
@@ -23,8 +25,14 @@ static int  g_active = 0, g_queued = 0, g_done = 0;
 static double g_agg = 0.0;
 static ULONGLONG g_lastCheckpoint = 0;
 
+/* global speed limiter: shared byte budget per 100 ms window, debt carried over */
+static volatile LONG64 g_limit = 0;          /* bytes/s, 0 = unlimited */
+static CRITICAL_SECTION g_thrCs;
+static ULONGLONG g_thrWin = 0;
+static LONG64    g_thrUsed = 0;
+
 #define QUEUE_MAGIC   0x31515347u /* GSQ1 */
-#define QUEUE_VERSION 1u
+#define QUEUE_VERSION 2u   /* v2 appends `kind`; v1 files still load */
 
 typedef struct {
     DWORD magic, version, count, nextId;
@@ -36,7 +44,9 @@ typedef struct {
     wchar_t url[2048], referrer[2048], cookie[1024];
     wchar_t file[MAX_PATH], dir[MAX_PATH];
     wchar_t etag[128], lastmod[96], err[256];
+    int kind;                       /* v2+ */
 } QUEUEREC;
+#define QUEUEREC_V1_SIZE offsetof(QUEUEREC, kind)
 
 static void QueuePath(wchar_t *out, int cap)
 {
@@ -46,7 +56,7 @@ static void QueuePath(wchar_t *out, int cap)
         return;
     }
     _snwprintf(d1, MAX_PATH, L"%s\\3SVerse", base);
-    _snwprintf(d2, MAX_PATH, L"%s\\GrabStorm", d1);
+    _snwprintf(d2, MAX_PATH, L"%s\\%s", base, APP_DATA_DIR);
     CreateDirectoryW(d1, NULL);
     CreateDirectoryW(d2, NULL);
     _snwprintf(out, cap, L"%s\\queue.dat", d2);
@@ -60,6 +70,7 @@ static void InitLoadedJob(Job *j)
     j->hThread = NULL;
     j->resume = 1;
     j->nseg = g_segments;
+    j->kind = EngineIsHlsUrl(j->url) ? JOB_HLS : EngineIsDashUrl(j->url) ? JOB_TOOL : JOB_FILE;
     if (j->state == ST_CONNECTING || j->state == ST_DOWNLOADING)
         j->state = ST_PAUSED;
 }
@@ -74,14 +85,15 @@ static void LoadQueueState(void)
     QueuePath(path, MAX_PATH);
     if (!path[0] || !(f = _wfopen(path, L"rb"))) return;
     if (fread(&h, sizeof(h), 1, f) != 1 || h.magic != QUEUE_MAGIC ||
-        h.version != QUEUE_VERSION || h.count > 10000) {
+        (h.version != 1u && h.version != QUEUE_VERSION) || h.count > 10000) {
         fclose(f);
         return;
     }
     for (i = 0; i < h.count; i++) {
         QUEUEREC r;
         Job *j;
-        if (fread(&r, sizeof(r), 1, f) != 1) break;
+        ZeroMemory(&r, sizeof(r));
+        if (fread(&r, h.version == 1u ? QUEUEREC_V1_SIZE : sizeof(r), 1, f) != 1) break;
         r.url[2047] = r.referrer[2047] = r.cookie[1023] = 0;
         r.file[MAX_PATH - 1] = r.dir[MAX_PATH - 1] = 0;
         r.etag[127] = r.lastmod[95] = r.err[255] = 0;
@@ -101,6 +113,7 @@ static void LoadQueueState(void)
         lstrcpynW(j->lastmod, r.lastmod, 96);
         lstrcpynW(j->err, r.err, 256);
         InitLoadedJob(j);
+        if (r.kind == JOB_TOOL) j->kind = JOB_TOOL;
         if (tail) tail->next = j; else g_jobs = j;
         tail = j;
         if (j->id >= g_nextId) g_nextId = j->id + 1;
@@ -138,6 +151,7 @@ void EnginePersist(void)
         lstrcpynW(r.etag, j->etag, 128);
         lstrcpynW(r.lastmod, j->lastmod, 96);
         lstrcpynW(r.err, j->err, 256);
+        r.kind = j->kind;
         if (fwrite(&r, sizeof(r), 1, f) != 1) { fclose(f); DeleteFileW(tmp); return; }
     }
     fflush(f);
@@ -163,6 +177,67 @@ void EngineSetMaxActive(int n)
     SettingsSetInt(L"MaxActive", n);
 }
 int EngineGetSegments(void)   { return g_segments; }
+
+void EngineSetSpeedLimit(unsigned __int64 bps)
+{
+    InterlockedExchange64(&g_limit, (LONG64)bps);
+    SettingsSetInt(L"SpeedLimitKB", (int)(bps / 1024));
+}
+unsigned __int64 EngineGetSpeedLimit(void) { return (unsigned __int64)g_limit; }
+
+void EngineThrottle(DWORD n)
+{
+    for (;;) {
+        LONG64 lim = g_limit, quota;
+        ULONGLONG now;
+        DWORD wait;
+        if (lim <= 0) return;
+        quota = lim / 10;
+        if (quota < 1) quota = 1;
+        EnterCriticalSection(&g_thrCs);
+        now = GetTickCount64();
+        if (!g_thrWin) g_thrWin = now;
+        if (now - g_thrWin >= 100) {
+            ULONGLONG k = (now - g_thrWin) / 100;
+            g_thrUsed -= (LONG64)k * quota;
+            if (g_thrUsed < 0) g_thrUsed = 0;
+            g_thrWin += k * 100;
+        }
+        if (g_thrUsed < quota) {
+            g_thrUsed += n;
+            LeaveCriticalSection(&g_thrCs);
+            return;
+        }
+        wait = (DWORD)(100 - (now - g_thrWin));
+        LeaveCriticalSection(&g_thrCs);
+        Sleep(wait ? wait : 1);
+    }
+}
+
+int EngineJobPermille(const Job *j)
+{
+    if (j->state == ST_DONE) return 1000;
+    if (j->kind == JOB_HLS || j->kind == JOB_TOOL) {
+        if (j->hlsSegs <= 0) return -1;
+        return (int)((LONG64)j->hlsDone * 1000 / j->hlsSegs);
+    }
+    if (!j->total) return -1;
+    if ((unsigned __int64)j->got >= j->total) return 1000;
+    return (int)((unsigned __int64)j->got * 1000 / j->total);
+}
+
+void EngineNotify(Job *j) { PostMessageW(g_ui, WM_APP_JOB, (WPARAM)j->id, 1); }
+
+static BOOL PathHas(const wchar_t *url, const wchar_t *ext)
+{
+    const wchar_t *q = wcschr(url, L'?'), *e;
+    size_t n = q ? (size_t)(q - url) : wcslen(url), k = wcslen(ext);
+    for (e = url; (size_t)(e - url) + k <= n; e++)
+        if (_wcsnicmp(e, ext, k) == 0) return TRUE;
+    return FALSE;
+}
+BOOL EngineIsHlsUrl(const wchar_t *url)  { return PathHas(url, L".m3u8"); }
+BOOL EngineIsDashUrl(const wchar_t *url) { return PathHas(url, L".mpd"); }
 int EngineGetMaxActive(void)  { return g_maxActive; }
 
 void EngineDefaultDir(wchar_t *out, int cap)
@@ -180,9 +255,12 @@ void EngineInit(HWND main)
     g_ui = main;
     g_jobs = NULL;
     g_nextId = 1;
-    g_segments = SettingsGetInt(L"Segments", 8);
+    g_segments = SettingsGetInt(L"Segments", 32);
     if (g_segments < 1) g_segments = 1;
     if (g_segments > GS_MAXSEG) g_segments = GS_MAXSEG;
+    InitializeCriticalSection(&g_thrCs);
+    g_limit = (LONG64)SettingsGetInt(L"SpeedLimitKB", 0) * 1024;
+    if (g_limit < 0) g_limit = 0;
     g_maxActive = SettingsGetInt(L"MaxActive", 3);
     if (g_maxActive < 1) g_maxActive = 1;
     if (g_maxActive > 10) g_maxActive = 10;
@@ -243,7 +321,7 @@ static BOOL CrackUrl(const wchar_t *url, URLPARTS *up)
 
 static HINTERNET OpenSession(void)
 {
-    HINTERNET s = WinHttpOpen(L"GrabStorm/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+    HINTERNET s = WinHttpOpen(L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) BoltGet/1.4", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                               WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (s) WinHttpSetTimeouts(s, 10000, 15000, 15000, 40000);
     return s;
@@ -295,6 +373,49 @@ static BOOL QueryHeaderStr(HINTERNET r, DWORD what, wchar_t *out, DWORD cap)
                                WINHTTP_NO_HEADER_INDEX) && out[0];
 }
 
+int EngineHttpGet(Job *j, const wchar_t *url, BYTE **out, DWORD *len, DWORD maxLen)
+{
+    URLPARTS up;
+    HINTERNET s, c = NULL, r = NULL;
+    BYTE *buf = NULL;
+    DWORD cap = 0, n = 0, got;
+    int status = 0;
+    *out = NULL; *len = 0;
+    if (!CrackUrl(url, &up)) return 0;
+    s = OpenSession();
+    if (s) c = WinHttpConnect(s, up.host, up.port, 0);
+    if (c) r = OpenRequest(c, &up, L"GET", NULL, j);
+    if (!r) goto done;
+    status = QueryStatus(r);
+    if (status != 200 && status != 206) goto done;
+    for (;;) {
+        if (WaitForSingleObject(j->cancelEvt, 0) == WAIT_OBJECT_0) { status = -1; break; }
+        if (n + 65536 > cap) {
+            DWORD nc = cap ? cap * 2 : 262144;
+            BYTE *nb;
+            if (nc > maxLen + 65536) nc = maxLen + 65536;
+            if (nc <= cap) { status = 0; break; }       /* over maxLen */
+            nb = buf ? (BYTE *)HeapReAlloc(GetProcessHeap(), 0, buf, nc)
+                     : (BYTE *)HeapAlloc(GetProcessHeap(), 0, nc);
+            if (!nb) { status = 0; break; }
+            buf = nb; cap = nc;
+        }
+        got = 0;
+        if (!WinHttpReadData(r, buf + n, 65536, &got)) { status = 0; break; }
+        if (!got) break;
+        n += got;
+        EngineThrottle(got);
+        InterlockedAdd64(&j->got, (LONG64)got);
+    }
+done:
+    if (r) WinHttpCloseHandle(r);
+    if (c) WinHttpCloseHandle(c);
+    if (s) WinHttpCloseHandle(s);
+    if (status == 200 || status == 206) { *out = buf; *len = n; }
+    else if (buf) HeapFree(GetProcessHeap(), 0, buf);
+    return status;
+}
+
 /* pull filename= out of a Content-Disposition value */
 static void FilenameFromCD(const wchar_t *cd, wchar_t *out, int cap)
 {
@@ -333,6 +454,7 @@ static void FilenameFromCD(const wchar_t *cd, wchar_t *out, int cap)
 typedef struct {
     ULONGLONG total;
     int ranges;
+    int html;                 /* server answered with a web page, not a file */
     wchar_t etag[128], lastmod[96], fname[160];
     int status;
 } PROBE;
@@ -372,8 +494,10 @@ static BOOL Probe(Job *j, PROBE *pr)
                 code = QueryStatus(r);
                 pr->status = code;
                 if (code == 200) {
-                    wchar_t len[64], acc[32], cd[512];
+                    wchar_t len[64], acc[32], cd[512], ct[128];
                     probedHead = TRUE;
+                    if (QueryHeaderStr(r, WINHTTP_QUERY_CONTENT_TYPE, ct, 128) &&
+                        (wcsstr(ct, L"text/html") || wcsstr(ct, L"xhtml"))) pr->html = 1;
                     if (QueryHeaderStr(r, WINHTTP_QUERY_CONTENT_LENGTH, len, 64))
                         pr->total = wcstoull(len, NULL, 10);
                     pr->ranges = -1;
@@ -410,8 +534,10 @@ static BOOL Probe(Job *j, PROBE *pr)
                     FilenameFromCD(cd, pr->fname, 160);
                 ok = TRUE;
             } else if (code == 200) {
-                wchar_t len[64];
+                wchar_t len[64], ct[128];
                 pr->ranges = -1;
+                if (QueryHeaderStr(r, WINHTTP_QUERY_CONTENT_TYPE, ct, 128) &&
+                    (wcsstr(ct, L"text/html") || wcsstr(ct, L"xhtml"))) pr->html = 1;
                 if (QueryHeaderStr(r, WINHTTP_QUERY_CONTENT_LENGTH, len, 64))
                     pr->total = wcstoull(len, NULL, 10);
                 QueryHeaderStr(r, WINHTTP_QUERY_ETAG, pr->etag, 128);
@@ -460,7 +586,7 @@ done:
 /* ------------------------------------------------------------------ */
 static void MetaPath(const Job *j, wchar_t *out, int cap)
 {
-    _snwprintf(out, cap, L"%s.gstmeta", j->file);
+    _snwprintf(out, cap, L"%s.bgmeta", j->file);
 }
 
 static void SaveMeta(Job *j)
@@ -516,6 +642,12 @@ static BOOL LoadMeta(Job *j, META *m)
     if (!j->file[0]) return FALSE;
     MetaPath(j, mp, MAX_PATH + 16);
     f = _wfopen(mp, L"rb");
+    if (!f) {                       /* partial downloads started as GrabStorm */
+        _snwprintf(mp, MAX_PATH + 16, L"%s.gstmeta", j->file);
+        f = _wfopen(mp, L"rb");
+        if (f) { wchar_t nm[MAX_PATH + 16]; MetaPath(j, nm, MAX_PATH + 16); fclose(f);
+                 MoveFileExW(mp, nm, MOVEFILE_REPLACE_EXISTING); f = _wfopen(nm, L"rb"); }
+    }
     if (!f) return FALSE;
     ZeroMemory(j->segs, sizeof(j->segs));
     while (fgets(line, sizeof(line), f)) {
@@ -731,6 +863,7 @@ static DWORD WINAPI SegThread(LPVOID p)
             j->segs[idx].pos += n;
             LeaveCriticalSection(&j->cs);
             InterlockedAdd64(&j->got, (LONG64)n);
+            EngineThrottle(n);
         }
         if (r) { WinHttpCloseHandle(r); r = NULL; }
         if (j->fatal) break;
@@ -791,8 +924,26 @@ static DWORD WINAPI JobThread(LPVOID p)
     j->state = ST_CONNECTING;
     PostMessageW(g_ui, WM_APP_JOB, (WPARAM)j->id, 1);
 
+    if (j->kind == JOB_TOOL) {         /* page / DASH: yt-dlp video helper */
+        ToolRun(j, g_segments);
+        PostMessageW(g_ui, WM_APP_JOB, (WPARAM)j->id, 1);
+        return 0;
+    }
+    if (j->kind == JOB_HLS) {          /* stream playlist: segment fetch + join */
+        HlsRun(j, g_segments);
+        PostMessageW(g_ui, WM_APP_JOB, (WPARAM)j->id, 1);
+        return 0;
+    }
+
     if (!Probe(j, &pr)) {
         j->state = ST_ERROR;
+        PostMessageW(g_ui, WM_APP_JOB, (WPARAM)j->id, 1);
+        return 0;
+    }
+    if (pr.html) {                     /* a web page: grab the video on it instead */
+        j->kind = JOB_TOOL;
+        j->total = 0;
+        ToolRun(j, g_segments);
         PostMessageW(g_ui, WM_APP_JOB, (WPARAM)j->id, 1);
         return 0;
     }
@@ -912,6 +1063,13 @@ int EngineAddWithContext(const wchar_t *url, const wchar_t *dir, const wchar_t *
                          const wchar_t *referrer, const wchar_t *cookie,
                          unsigned __int64 expectedSize, int startNow)
 {
+    return EngineAddKind(url, dir, name, referrer, cookie, expectedSize, -1, startNow);
+}
+
+int EngineAddKind(const wchar_t *url, const wchar_t *dir, const wchar_t *name,
+                  const wchar_t *referrer, const wchar_t *cookie,
+                  unsigned __int64 expectedSize, int kind, int startNow)
+{
     Job *j, *tail;
     if (!url || !url[0]) return -1;
     j = (Job *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(Job));
@@ -932,6 +1090,8 @@ int EngineAddWithContext(const wchar_t *url, const wchar_t *dir, const wchar_t *
     }
     j->state = ST_QUEUED;
     j->nseg = g_segments;
+    j->kind = kind >= 0 ? kind
+            : EngineIsHlsUrl(j->url) ? JOB_HLS : EngineIsDashUrl(j->url) ? JOB_TOOL : JOB_FILE;
     InitializeCriticalSection(&j->cs);
     j->cancelEvt = CreateEventW(NULL, TRUE, FALSE, NULL);
     for (tail = g_jobs; tail && tail->next; tail = tail->next) { }
@@ -985,6 +1145,16 @@ void EngineRemove(int id, int deleteFile)
         DeleteFileW(j->file);
         MetaPath(j, mp, MAX_PATH + 16);
         DeleteFileW(mp);
+        if (j->kind == JOB_HLS) {        /* drop the segment parts folder */
+            wchar_t dir[MAX_PATH + 16];
+            SHFILEOPSTRUCTW op;
+            _snwprintf(dir, MAX_PATH + 14, L"%s.parts", j->file);
+            dir[wcslen(dir) + 1] = 0;
+            ZeroMemory(&op, sizeof(op));
+            op.wFunc = FO_DELETE; op.pFrom = dir;
+            op.fFlags = FOF_NO_UI;
+            SHFileOperationW(&op);
+        }
     }
     prev = NULL;
     {
@@ -1050,7 +1220,7 @@ void EngineTick(void)
     /* Crash-safe progress checkpoints; normal pause/exit also saves immediately. */
     if (!g_lastCheckpoint || now - g_lastCheckpoint >= 5000) {
         for (j = g_jobs; j; j = j->next)
-            if (j->state == ST_DOWNLOADING) SaveMeta(j);
+            if (j->state == ST_DOWNLOADING && j->kind == JOB_FILE) SaveMeta(j);
         EnginePersist();
         g_lastCheckpoint = now;
     }

@@ -1,4 +1,4 @@
-/* GrabStorm Integration — options page */
+/* BoltGet Downloader — options page */
 const el = (id) => document.getElementById(id);
 const box = el('auto'), panel = el('panel'), all = el('all');
 const port = el('port'), token = el('token'), status = el('status');
@@ -33,17 +33,17 @@ el('test').addEventListener('click', async () => {
   status.textContent = 'Probing…';
   status.className = '';
   try {
-    const r = await fetch(`http://127.0.0.1:${p}/status/204+grabstorm`,
+    const r = await fetch(`http://127.0.0.1:${p}/status/204+boltget`,
       { cache: 'no-store', signal: AbortSignal.timeout(2500) });
     if (r.status === 204 || r.status === 200) {
-      status.textContent = 'GrabStorm desktop app is reachable.';
+      status.textContent = 'BoltGet desktop app is reachable.';
       status.className = 'ok';
     } else {
       status.textContent = 'Unexpected response: HTTP ' + r.status;
       status.className = 'bad';
     }
   } catch (e) {
-    status.textContent = 'Not reachable — is GrabStorm running?';
+    status.textContent = 'Not reachable — is BoltGet running?';
     status.className = 'bad';
   }
 });
