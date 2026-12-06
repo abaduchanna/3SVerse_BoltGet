@@ -4,7 +4,7 @@
   "version": "1.4.0",
   "description": "Detect and download any video or file with BoltGet Downloader - 32 connections, HLS streams, resume, hover download button.",
   "minimum_chrome_version": "116",
-  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuMrFtvn2ANDb5bMHkvWjebfSsvhbU/AjO3FRMVGYnk82GFINJeUf3J2N4ssVcp6EaDGkCH+twgWWFzywxpv23ZIh6mX/t9NAzw3hUQkgAgubUeFMNtvxypaPzA9zOre6Kr9W6kEH5C93t4im9YVva8GU1ghMPJxfK2Ns5s3jgw+nKgtjzdO8b3VstQoqF+Kdp8KKV8FFbxfr5VfCego19XMnQJ2PE5fYT+ErztH5Hj1tLYN4D9IsAIRaUzWdLPlDx1IN2g8iIm+xsxd+7ifY6jyFSdA98aI8fm7bdcU4KyG6VwePvK/djJ0LDfXCmAIjA0EABqoct4CTlH0xdk1vawIDAQAB",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzP4C6uDJN/yBNt/jDCGErjpukGKsUT1zovnh/okh2viwKTQeaDjG6DBmDjS8VqdM4+YhaZQEvxWAvKF6CNfMRAsntJaAtKIW6ojVvFP19+jM26l+ZzuIb6z7x+MlFUV47PdMhghbP4fpinkyyKW6U1FsJfIAOyXvU8v9puhzP1GS9gwODmR38xswn6sbQJyMnbrykrrpKD8A00StDt30sJmVfzJ/c/GitIjtNukScoFHDwWoWG9c9St6XyNjFALYkbKKvAoYUBGDyDwysCVK8MD2OkuXNH1KPesrnL+FOmE5kr1inHn4uuty0TqTv51mYosJxjp8z9EUo5Ae1tWloQIDAQAB",
   "permissions": [
     "contextMenus",
     "storage",

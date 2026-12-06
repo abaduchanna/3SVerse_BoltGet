@@ -6,7 +6,7 @@
 
 #define AppName "BoltGet Downloader"
 #define AppVer "1.4.0"
-#define ExtId "nihagllklnehadfphpoejpifbnfhdaea"
+#define ExtId "kdgcblhighhdbplaechmiglmlbaflkil"
 #define ExtUpdateUrl "https://abaduchanna.github.io/3SVerse_BoltGet/update.xml"
 #define ExtSources "https://abaduchanna.github.io/*"
 #define FfXpiUrl "https://abaduchanna.github.io/3SVerse_BoltGet/BoltGet.xpi"

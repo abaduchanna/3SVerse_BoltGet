@@ -85,11 +85,19 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     env:
-      EXT_ID: nihagllklnehadfphpoejpifbnfhdaea
+      EXT_ID: kdgcblhighhdbplaechmiglmlbaflkil
       PAGES_BASE: https://abaduchanna.github.io/3SVerse_BoltGet
     steps:
       - name: Checkout (signing key + CRX3 packer)
         uses: actions/checkout@v4
+
+      - name: Write extension signing key
+        env:
+          BOLTGET_EXT_PEM: ${{ secrets.BOLTGET_EXT_PEM }}
+        run: |
+          if [ -z "$BOLTGET_EXT_PEM" ]; then echo "::error::secret BOLTGET_EXT_PEM is not set"; exit 1; fi
+          mkdir -p signing
+          printf '%s\n' "$BOLTGET_EXT_PEM" > signing/boltget-ext.pem
 
       - name: Download artifact
         uses: actions/download-artifact@v4
@@ -109,7 +117,7 @@ jobs:
           VER="${VER#v}"
           rm -rf stage hosted && mkdir -p stage hosted
           (cd stage && unzip -q ../rel/BoltGet_Extension_Chrome.zip)
-          python3 scripts/pack_crx3.py stage signing/grabstorm-ext.pem hosted/BoltGet.crx
+          python3 scripts/pack_crx3.py stage signing/boltget-ext.pem hosted/BoltGet.crx
           cp rel/BoltGet_Extension_Firefox.zip hosted/BoltGet.xpi
           cat > hosted/update.xml <<XML
           <?xml version="1.0" encoding="UTF-8"?>
@@ -131,7 +139,7 @@ jobs:
           </ul>
           HTML
           cp hosted/BoltGet.crx hosted/BoltGet.xpi hosted/update.xml rel/
-          python3 scripts/verify_crx3.py hosted/BoltGet.crx signing/grabstorm-ext.pem
+          python3 scripts/verify_crx3.py hosted/BoltGet.crx signing/boltget-ext.pem
           ls -la hosted/
 
       - name: Publish hosted update files (gh-pages)

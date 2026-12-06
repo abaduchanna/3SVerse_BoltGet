@@ -15,7 +15,7 @@
 #include "util.h"
 #include "browser.h"
 
-#define EXT_ID         L"nihagllklnehadfphpoejpifbnfhdaea"
+#define EXT_ID         L"kdgcblhighhdbplaechmiglmlbaflkil"
 #define EXT_UPDATE_URL L"https://abaduchanna.github.io/3SVerse_BoltGet/update.xml"
 #define EXT_SOURCES    L"https://abaduchanna.github.io/3SVerse_BoltGet/*"
 

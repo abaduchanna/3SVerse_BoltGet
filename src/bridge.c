@@ -29,7 +29,7 @@
 #define MAX_HDR   16384
 #define MAX_BODY  65536
 #define RECV_TIMEOUT_MS 4000
-#define CHROME_EXT_ORIGIN "chrome-extension://nihagllklnehadfphpoejpifbnfhdaea"  /* = manifest key; keep in step with installer.iss ExtId */
+#define CHROME_EXT_ORIGIN "chrome-extension://kdgcblhighhdbplaechmiglmlbaflkil"  /* = manifest key; keep in step with installer.iss ExtId */
 
 static HWND      g_main   = NULL;
 static SOCKET    g_listen = INVALID_SOCKET;
