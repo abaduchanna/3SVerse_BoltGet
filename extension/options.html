@@ -35,9 +35,9 @@
   <h1>GRABSTORM INTEGRATION</h1>
   <div class="sub">3SVERSE &middot; CAPTURE SETTINGS</div>
 
-  <label><input type="checkbox" id="auto"><span>Auto-capture browser downloads</span></label>
-  <label><input type="checkbox" id="panel"><span>Show BoltGet button on video players</span></label>
-  <label><input type="checkbox" id="all"><span>Intercept every download (any file type)</span></label>
+  <label><input type="checkbox" id="auto" title="auto"><span>Auto-capture browser downloads</span></label>
+  <label><input type="checkbox" id="panel" title="panel"><span>Show BoltGet button on video players</span></label>
+  <label><input type="checkbox" id="all" title="all"><span>Intercept every download (any file type)</span></label>
 
   <div class="card">
     <div class="k">Desktop bridge</div>
@@ -48,8 +48,8 @@
     <div class="k" style="margin-top:10px">Token (copy from BoltGet &rsaquo; Options)</div>
     <input type="text" id="token" placeholder="paste the token from the desktop app">
     <div class="row" style="margin-top:12px">
-      <button id="save">Save</button>
-      <button class="ghost" id="test">Test connection</button>
+      <button id="save" title="Save">Save</button>
+      <button class="ghost" id="test" title="Test connection">Test connection</button>
     </div>
     <div id="status"></div>
   </div>
@@ -57,5 +57,6 @@
   <p class="dim">Right-click any link for &ldquo;Download with BoltGet&rdquo;. When the desktop app
   runs, captures are silent &mdash; no dialogs, the file lands in BoltGet&rsquo;s queue directly.</p>
   <script src="options.js"></script>
+<script src="ui_tooltips.js" defer></script>
 </body>
 </html>
