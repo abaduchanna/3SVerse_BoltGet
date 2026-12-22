@@ -13,9 +13,9 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "FileDescription",  "BoltGet Downloader - 3SVerse download accelerator"
-            VALUE "FileVersion",      "1.4.0.0"
+            VALUE "FileVersion",      "1.4.1.0"
             VALUE "ProductName",      "BoltGet Downloader"
-            VALUE "ProductVersion",   "1.4.0"
+            VALUE "ProductVersion",   "1.4.1"
             VALUE "LegalCopyright",   "MIT License - Copyright (c) 2026 Abad Umair Channa / 3S Verse"
             VALUE "OriginalFilename", "BoltGet.exe"
             VALUE "CompanyName",      "3SVerse"

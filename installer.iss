@@ -5,7 +5,7 @@
 ; diagnostic log to %LOCALAPPDATA%\3SVerse\BoltGet\install.log
 
 #define AppName "BoltGet Downloader"
-#define AppVer "1.4.0"
+#define AppVer "1.4.1"
 #define ExtId "kdgcblhighhdbplaechmiglmlbaflkil"
 #define ExtUpdateUrl "https://abaduchanna.github.io/3SVerse_BoltGet/update.xml"
 #define ExtSources "https://abaduchanna.github.io/*"
