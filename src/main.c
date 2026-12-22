@@ -28,6 +28,7 @@
 #include "engine.h"
 #include "bridge.h"
 #include "browser.h"
+#include "tips.h"
 #include <uxtheme.h>
 
 /* GDI+ opaque types (flat API) */
@@ -958,6 +959,13 @@ static LRESULT CALLBACK AddDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         SendMessageW(g_aDown,   WM_SETFONT, (WPARAM)g_hFontBtn, TRUE);
         SendMessageW(g_aQueue,  WM_SETFONT, (WPARAM)g_hFontBtn, TRUE);
         SendMessageW(g_aCancel, WM_SETFONT, (WPARAM)g_hFontBtn, TRUE);
+        Tips_Add(hwnd, IDC_AURL,    L"Paste the link of the file or video you want to download.");
+        Tips_Add(hwnd, IDC_ANAME,   L"The name the file will be saved as. Leave empty to use the name from the link.");
+        Tips_Add(hwnd, IDC_ADIR,    L"The folder where this download is saved.");
+        Tips_Add(hwnd, IDC_ABROWSE, L"Pick a different folder from your computer.");
+        Tips_Add(hwnd, IDC_ADOWN,   L"Start downloading this right now.");
+        Tips_Add(hwnd, IDC_AQUEUE,  L"Add it to the list without starting. You can start it later.");
+        Tips_Add(hwnd, IDC_ACANCEL, L"Close this window without adding anything.");
         SubField(g_aUrl);
         SubField(g_aName);
         SubField(g_aDir);
@@ -1169,6 +1177,17 @@ static LRESULT CALLBACK OptDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         SubField(g_oDir);
         SubField(g_oPort);
         SubField(g_oToken);
+        Tips_Add(hwnd, IDC_OSEG,    L"How many pieces each file is split into and downloaded together. More pieces is usually faster.");
+        Tips_Add(hwnd, IDC_OMAP,    L"How many different files download at the same time.");
+        Tips_Add(hwnd, IDC_ODIR,    L"The folder new downloads are saved to by default.");
+        Tips_Add(hwnd, IDC_OBROWSE, L"Pick a different default folder.");
+        Tips_Add(hwnd, IDC_OCLIP,   L"When on, BoltGet notices download links you copy and offers to download them.");
+        Tips_Add(hwnd, IDC_OBRIDGE, L"When on, the BoltGet browser extension can send downloads to this app.");
+        Tips_Add(hwnd, IDC_OPORT,   L"The local port the browser extension talks to. Change it only if another program uses it.");
+        Tips_Add(hwnd, IDC_OTOKEN,  L"The secret code the browser extension needs. Keep it private.");
+        Tips_Add(hwnd, IDC_OTGEN,   L"Make a new secret code. You must paste it into the browser extension again.");
+        Tips_Add(hwnd, IDC_OSAVE,   L"Save these settings and close.");
+        Tips_Add(hwnd, IDC_OCANCEL, L"Close without saving.");
         SetFocus(g_oSeg);
         {
             int w = 900 + 2 * GetSystemMetrics(SM_CXFIXEDFRAME);
@@ -2075,6 +2094,15 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             L"zip rar 7z exe msi msix iso img apk mp4 mkv avi mov mp3 flac wav ogg pdf epub "
             L"doc docx xls xlsx ppt pptx dmg pkg deb rpm tar gz tgz bz2 xz");
 
+        Tips_Add(hwnd, IDC_ADD,      L"Add a new download by pasting a link.");
+        Tips_Add(hwnd, IDC_START,    L"Start or resume the selected download.");
+        Tips_Add(hwnd, IDC_STARTALL, L"Start or resume every download in the list.");
+        Tips_Add(hwnd, IDC_STOP,     L"Pause the selected download. Partial data is kept so it can continue.");
+        Tips_Add(hwnd, IDC_STOPALL,  L"Pause every running download. Partial data is kept.");
+        Tips_Add(hwnd, IDC_DEL,      L"Remove the selected download from the list. Finished files stay on disk.");
+        Tips_Add(hwnd, IDC_OPT,      L"Change speed, folders and browser-extension settings.");
+        Tips_Add(hwnd, IDC_THEME,    L"Switch between the light and dark look.");
+        Tips_Add(hwnd, IDC_LIST,     L"Your downloads. Right-click one for more actions.");
         SetTimer(hwnd, 1, 500, NULL);   /* engine tick: speeds + queue + status */
         StyleList();
         Layout(hwnd);
